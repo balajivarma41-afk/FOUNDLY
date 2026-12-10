@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Building2, Clock, MapPin, Phone, Plus, Shield } from 'lucide-react';
 import type { CollectionPoint } from '../types/foundly.ts';
 import { LeafletMap } from './LeafletMap.tsx';
@@ -18,29 +18,70 @@ export const CollectionPointsView: React.FC<CollectionPointsViewProps> = ({
   const [name, setName] = useState('');
   const [type, setType] = useState<CollectionPoint['type']>('campus_hub');
   const [address, setAddress] = useState('');
-  const [hours, setHours] = useState('08:00 – 20:00 Daily');
+  const [hours, setHours] = useState('');
   const [contact, setContact] = useState('');
-  const [lat, setLat] = useState(37.8712);
-  const [lng, setLng] = useState(-122.2598);
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const pointId = useRef<string | undefined>(undefined);
+  const formToggle = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const saveError = useRef<HTMLParagraphElement>(null);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !address.trim()) return;
-    await onAddPoint({
-      id: `cp-${Date.now().toString(36)}`,
-      name: name.trim(),
-      type,
-      lat,
-      lng,
-      address: address.trim(),
-      hours: hours.trim() || '09:00 – 18:00',
-      contact: contact.trim() || 'Front Desk',
-    });
-    setName('');
-    setAddress('');
-    setContact('');
-    setShowForm(false);
+  useEffect(() => {
+    if (showForm) nameInput.current?.focus();
+  }, [showForm]);
+
+  useEffect(() => {
+    if (error) saveError.current?.focus();
+  }, [error]);
+
+  const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) return;
+    const details = { name: name.trim(), address: address.trim(), hours: hours.trim(), contact: contact.trim() };
+    const shortField = [
+      ['point name', details.name],
+      ['address or room', details.address],
+      ['operating hours', details.hours],
+      ['desk contact', details.contact],
+    ].find(([, value]) => value.length < 2)?.[0];
+    if (shortField) {
+      setError(`Enter at least 2 characters for ${shortField}.`);
+      return;
+    }
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    if (!latitude || !longitude || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) {
+      setError('Enter a latitude from −90 to 90 and a longitude from −180 to 180.');
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+    try {
+      pointId.current ??= crypto.randomUUID();
+      await onAddPoint({ id: pointId.current, type, lat, lng, ...details });
+      pointId.current = undefined;
+      setName('');
+      setType('campus_hub');
+      setAddress('');
+      setHours('');
+      setContact('');
+      setLatitude('');
+      setLongitude('');
+      setShowForm(false);
+      formToggle.current?.focus();
+    } catch {
+      setError('Could not save the collection point. Your entries are still here. Try saving again.');
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const field = 'w-full rounded-lg border border-slate-400 dark:border-slate-600 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white';
+  const label = 'block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1';
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -50,99 +91,98 @@ export const CollectionPointsView: React.FC<CollectionPointsViewProps> = ({
             Trusted Collection Points
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Staffed CCTV desks, police booths, and partner safe-drop counters for zero-risk item handoffs.
+            Staffed public desks, police booths, and partner counters for item handoffs.
           </p>
         </div>
         {isAdmin && (
           <button
             type="button"
-            onClick={() => setShowForm((v) => !v)}
+            ref={formToggle}
+            onClick={() => {
+              if (saving) return;
+              setError('');
+              setShowForm((previous) => !previous);
+            }}
+            aria-expanded={showForm}
+            aria-controls="collection-point-form"
+            aria-disabled={saving}
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap self-start"
           >
             <Plus className="w-4 h-4" />
-            {showForm ? 'Close Form' : 'Add Collection Point'}
+            {showForm ? 'Close form' : 'Add Collection Point'}
           </button>
         )}
       </div>
 
-      {isAdmin && showForm && (
-        <form
-          onSubmit={handleCreate}
-          className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#11192F] p-5 grid grid-cols-1 md:grid-cols-3 gap-4"
-        >
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Point Name</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g., West Gate Security Kiosk"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Facility Type</label>
-            <select
-              value={type}
-              onChange={(e) => setType(e.target.value as CollectionPoint['type'])}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-            >
-              <option value="security_desk">Security Desk</option>
-              <option value="police_station">Police Booth</option>
-              <option value="campus_hub">Campus Hub</option>
-              <option value="partner_shop">Partner Safe-Drop</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Address / Room</label>
-            <input
-              required
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="Building & Lobby Room"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Operating Hours</label>
-            <input
-              value={hours}
-              onChange={(e) => setHours(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Desk Contact</label>
-            <input
-              value={contact}
-              onChange={(e) => setContact(e.target.value)}
-              placeholder="Desk B / Ext. 4410"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-            />
-          </div>
-          <div className="flex items-end gap-2">
-            <input
-              type="number"
-              step="0.0001"
-              value={lat}
-              onChange={(e) => setLat(Number(e.target.value))}
-              className="w-1/2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-white"
-            />
-            <input
-              type="number"
-              step="0.0001"
-              value={lng}
-              onChange={(e) => setLng(Number(e.target.value))}
-              className="w-1/2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-2.5 py-2 text-xs font-mono text-slate-900 dark:text-white"
-            />
-            <button
-              type="submit"
-              className="shrink-0 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
-            >
-              Save
-            </button>
-          </div>
-        </form>
+      {isAdmin && (
+        <div id="collection-point-form" hidden={!showForm}>
+          <form
+            aria-labelledby="collection-point-form-title"
+            onSubmit={(event) => void handleCreate(event)}
+            className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#11192F] p-5 space-y-4"
+          >
+            <h2 id="collection-point-form-title" className="font-display font-semibold">New collection point</h2>
+            {error && (
+              <p ref={saveError} tabIndex={-1} className="scroll-mt-24 text-sm text-red-700 dark:text-red-300">{error}</p>
+            )}
+            <fieldset disabled={saving} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="point-name" className={label}>Point name</label>
+                <input id="point-name" ref={nameInput} required minLength={2} maxLength={120}
+                  value={name} onChange={(event) => setName(event.target.value)}
+                  placeholder="e.g., West Gate Security Kiosk" className={field} />
+              </div>
+              <div>
+                <label htmlFor="point-type" className={label}>Facility type</label>
+                <select id="point-type" value={type}
+                  onChange={(event) => setType(event.target.value as CollectionPoint['type'])} className={field}>
+                  <option value="security_desk">Security desk</option>
+                  <option value="police_station">Police booth</option>
+                  <option value="campus_hub">Campus hub</option>
+                  <option value="partner_shop">Partner safe-drop</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="point-address" className={label}>Address or room</label>
+                <input id="point-address" required minLength={2} maxLength={240}
+                  value={address} onChange={(event) => setAddress(event.target.value)} className={field} />
+              </div>
+              <div>
+                <label htmlFor="point-hours" className={label}>Operating hours</label>
+                <input id="point-hours" required minLength={2} maxLength={120}
+                  value={hours} onChange={(event) => setHours(event.target.value)} className={field} />
+              </div>
+              <div>
+                <label htmlFor="point-contact" className={label}>Desk contact</label>
+                <input id="point-contact" required minLength={2} maxLength={120}
+                  value={contact} onChange={(event) => setContact(event.target.value)}
+                  placeholder="e.g., Desk B, extension 4410" className={field} />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="point-latitude" className={label}>Latitude</label>
+                  <input id="point-latitude" type="number" inputMode="decimal" step="any" min={-90} max={90}
+                    required value={latitude} onChange={(event) => setLatitude(event.target.value)} className={field} />
+                </div>
+                <div>
+                  <label htmlFor="point-longitude" className={label}>Longitude</label>
+                  <input id="point-longitude" type="number" inputMode="decimal" step="any" min={-180} max={180}
+                    required value={longitude} onChange={(event) => setLongitude(event.target.value)} className={field} />
+                </div>
+              </div>
+            </fieldset>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                aria-disabled={saving}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-400 aria-disabled:opacity-60 cursor-pointer"
+              >
+                Save collection point
+              </button>
+              <p role="status" className="text-sm">{saving ? 'Saving collection point…' : ''}</p>
+            </div>
+          </form>
+        </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -170,7 +210,7 @@ export const CollectionPointsView: React.FC<CollectionPointsViewProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <p className="text-[11px] font-mono text-amber-600 dark:text-amber-400 uppercase">
+                  <p className="text-[11px] font-mono text-amber-800 dark:text-amber-400 uppercase">
                     {point.type.replace('_', ' ')}
                   </p>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">

@@ -17,6 +17,8 @@ export function VerificationView({ matchId, onBack, onVerificationPassed }: Veri
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const answerField = useRef<HTMLTextAreaElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const pendingAnswer = useRef<{ value: string; requestId: string }>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -32,15 +34,20 @@ export function VerificationView({ matchId, onBack, onVerificationPassed }: Veri
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!session || !answer.trim() || saving || result) return;
+    const value = answer.trim();
+    const previous = pendingAnswer.current;
+    const requestId = previous?.value === value ? previous.requestId : crypto.randomUUID();
+    pendingAnswer.current = { value, requestId };
     setSaving(true);
     setError('');
     try {
-      const next = await agentApi.submitVerification(session.verificationId, [answer.trim()]);
+      const next = await agentApi.submitVerification(session.verificationId, [value], requestId);
       if (next.result === 'passed' && next.handoff) {
         onVerificationPassed(next.handoff);
         return;
       }
       if (next.result === 'passed') throw new Error('The handoff could not be loaded. Please try again.');
+      pendingAnswer.current = undefined;
       setResult(next);
       setAnswer('');
     } catch (cause) {
@@ -63,6 +70,10 @@ export function VerificationView({ matchId, onBack, onVerificationPassed }: Veri
   useEffect(() => {
     if (question && request > 0) answerField.current?.focus();
   }, [question, request]);
+  useEffect(() => {
+    if (result) resultHeading.current?.focus();
+  }, [result]);
+
   const panel = 'rounded-xl border border-slate-300 bg-white p-6 space-y-4 dark:border-slate-700 dark:bg-[#11192F]';
   const button = 'rounded-lg bg-amber-500 px-4 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60';
 
@@ -70,8 +81,10 @@ export function VerificationView({ matchId, onBack, onVerificationPassed }: Veri
     <section className="mx-auto max-w-2xl px-4 py-8 space-y-5" aria-labelledby="verification-title">
       <button type="button" className="rounded border border-slate-400 px-3 py-2" onClick={onBack}>Back to cases</button>
       <h1 id="verification-title" className="font-display text-2xl font-bold">Verify ownership</h1>
-      {loading && <p role="status">Loading the ownership question…</p>}
-      {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+      <p role="status" className={loading || saving ? undefined : 'sr-only'}>
+        {loading ? 'Loading the ownership question…' : saving ? 'Checking your answer…' : ''}
+      </p>
+      <p role="alert" className={error ? 'text-red-700 dark:text-red-300' : 'sr-only'}>{error}</p>
       {!loading && !session && (
         <button type="button" className={button} onClick={reload}>Try again</button>
       )}
@@ -92,7 +105,7 @@ export function VerificationView({ matchId, onBack, onVerificationPassed }: Veri
       )}
       {result && (
         <div className={panel}>
-          <p role="status">{result.feedback}</p>
+          <h2 ref={resultHeading} tabIndex={-1} className="text-lg font-semibold">{result.feedback}</h2>
           {result.lockedUntil && <p>Try again after {new Date(result.lockedUntil).toLocaleString()}.</p>}
           {result.result === 'failed' && (
             <button type="button" className={button} onClick={reload}>Answer again</button>

@@ -7,8 +7,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
-  serverTimestamp,
   setDoc,
   where,
   writeBatch,
@@ -16,7 +14,6 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import type { User } from 'firebase/auth';
 import { db } from '../lib/firebase.ts';
 import type {
   AgentLogStep,
@@ -25,8 +22,6 @@ import type {
   CaseMatch,
   CollectionPoint,
   HandoffRecord,
-  LanguageCode,
-  UserProfile,
 } from '../types/foundly.ts';
 
 const publishedVersion = () => where('publicationVersion', '==', 2);
@@ -78,6 +73,9 @@ function mapHandoff(snapshot: QueryDocumentSnapshot): HandoffRecord {
     id: snapshot.id,
     createdAt: toIsoString(data.createdAt),
     completedAt: toIsoString(data.completedAt) || undefined,
+    status: data.status === 'review' ? 'active' : data.status,
+    reviewRequested: data.status === 'review' || data.reviewRequested === true,
+    reservationExpiresAt: toIsoString(data.reservationExpiresAt) || undefined,
     credentialExpiresAt: toIsoString(data.credentialExpiresAt) || undefined,
     pin: '',
     qrToken: '',
@@ -174,29 +172,6 @@ export async function loadAgentLogsForCaseFromFirestore(caseId: string): Promise
   } as AgentLogStep)).reverse();
 }
 
-export async function syncUserProfileToFirestore(user: User, language: LanguageCode): Promise<void> {
-  if (!user.emailVerified) return;
-  const userRef = doc(db, 'users', user.uid);
-  const profile = {
-    displayName: (user.displayName || 'Foundly Member').slice(0, 80),
-    photoURL: (user.photoURL || '').slice(0, 500),
-    language,
-  };
-  await runTransaction(db, async (tx) => {
-    const current = await tx.get(userRef);
-    if (current.exists()) {
-      if (current.get('displayName') !== profile.displayName ||
-          current.get('photoURL') !== profile.photoURL || current.get('language') !== language) {
-        tx.update(userRef, profile);
-      }
-      return;
-    }
-    tx.set(userRef, {
-      ...profile, uid: user.uid, karma: 0, itemsReturned: 0, badges: [], createdAt: serverTimestamp(),
-    });
-  });
-}
-
 export async function markNotificationsReadInFirestore(ids: string[]): Promise<void> {
   if (!ids.length) return;
   const batch = writeBatch(db);
@@ -217,17 +192,5 @@ export async function saveCollectionPointToFirestore(point: CollectionPoint): Pr
     address: data.address.slice(0, 240),
     hours: data.hours.slice(0, 120),
     contact: data.contact.slice(0, 120),
-  });
-}
-
-export async function loadLeaderboardFromFirestore(): Promise<UserProfile[]> {
-  const snap = await getDocs(query(
-    collection(db, 'users'), where('karma', '>=', 0), orderBy('karma', 'desc'), limit(20)
-  ));
-  return snap.docs.map((snapshot) => {
-    const data = snapshot.data();
-    return {
-      ...data, uid: snapshot.id, trustScore: 100, createdAt: toIsoString(data.createdAt),
-    } as UserProfile;
   });
 }

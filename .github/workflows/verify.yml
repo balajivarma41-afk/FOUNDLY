@@ -35,6 +35,7 @@ jobs:
       - run: bun run test:integration
       - run: bunx playwright install --with-deps --only-shell chromium
       - run: bun run test:e2e
+      - run: bun run test:e2e:recovery
 
   functions:
     runs-on: ubuntu-latest

@@ -6,7 +6,6 @@ import type {
   CaseMatch,
   CollectionPoint,
   HandoffRecord,
-  LanguageCode,
 } from '../types/foundly.ts';
 
 export function mergeById<T extends { id: string }>(previous: T[], updates: T[]): T[] {
@@ -15,7 +14,7 @@ export function mergeById<T extends { id: string }>(previous: T[], updates: T[])
   return [...records.values()];
 }
 
-export function useWorkspace(language: LanguageCode) {
+export function useWorkspace() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -100,16 +99,6 @@ export function useWorkspace(language: LanguageCode) {
     };
   }, []);
 
-  useEffect(() => {
-    if (!user) return;
-    let disposed = false;
-    void import('../services/firestoreSync.ts')
-      .then((firestore) => {
-        if (!disposed) return firestore.syncUserProfileToFirestore(user, language);
-      })
-      .catch(() => { if (!disposed) setAccountError(true); });
-    return () => { disposed = true; };
-  }, [user, language]);
 
   const cases = useMemo(
     () => mergeById(publicCases, myCases).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),

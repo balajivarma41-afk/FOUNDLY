@@ -1,6 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import {
-  Timestamp, type DocumentSnapshot, type Transaction,
+  FieldValue, Timestamp, type DocumentSnapshot, type Transaction,
 } from 'firebase-admin/firestore';
 import type {
   AuditLogEntry, CaseMatch, HandoffRecord, VerificationQuestion,
@@ -9,6 +9,7 @@ import {
   classifyMatchTier, computeLocationScore, computeOverallMatchScore, computeTimeScore,
   haversineDistanceMeters,
 } from '../src/utils/scoring.ts';
+import { matchWindow, MAX_MATCH_DISTANCE_METERS } from './matchWindow.ts';
 import { makePublicCase, MAX_IMAGE_BYTES, parseImage, serializeCase, validImageBytes, type CaseDocument } from './report.ts';
 import type { IntakeRequest } from './schemas.ts';
 import { ApiError, db, digest, PUBLICATION_VERSION, storage } from './security.ts';
@@ -21,12 +22,15 @@ const handoffs = db.collection('handoffs');
 const secrets = db.collection('handoffSecrets');
 const sessions = db.collection('verificationSessions');
 const attemptCounts = db.collection('verificationAttempts');
+const verificationRequests = db.collection('verificationRequests');
 const notifications = db.collection('notifications');
 const auditLogs = db.collection('auditLogs');
 const matchQueue = db.collection('matchQueue');
 
 const ELIGIBLE_STATUSES = ['open', 'matched'] as const;
-const MATCH_CANDIDATES = 36;
+const MATCH_CANDIDATES = 120;
+const UPLOAD_LEASE_MS = 30 * 60_000;
+const HANDOFF_RESERVATION_MS = 72 * 60 * 60_000;
 const CREDENTIAL_LIFETIME = 15 * 60_000;
 const SESSION_LIFETIME = 20 * 60_000;
 const MAX_CREDENTIAL_FAILURES = 5;
@@ -43,18 +47,37 @@ type VaultDocument = Omit<IntakeRequest, 'caseId' | 'images'> & Versioned & {
   fingerprint: string;
   photoPaths: string[];
   ready: boolean;
+  pendingUntil?: Timestamp;
+  purging?: boolean;
+  activeHandoffId?: string;
   createdAt: Timestamp;
 };
 type MatchDocument = Omit<CaseMatch, 'id' | 'createdAt'> & Versioned & { createdAt: Timestamp };
-type HandoffDocument = Omit<HandoffRecord, 'id' | 'pin' | 'qrToken' | 'createdAt' | 'completedAt' | 'credentialExpiresAt'>
-  & Versioned & { createdAt: Timestamp; completedAt?: Timestamp };
+type HandoffDocument = Omit<HandoffRecord,
+  'id' | 'pin' | 'qrToken' | 'status' | 'createdAt' | 'completedAt' |
+  'credentialExpiresAt' | 'reservationExpiresAt' | 'reviewRequested'
+> & Versioned & {
+  status: HandoffRecord['status'] | 'review';
+  createdAt: Timestamp;
+  completedAt?: Timestamp;
+  reservationExpiresAt?: Timestamp;
+};
 type SecretDocument = { pin: string; qrToken: string; expiresAt: Timestamp; failures: number };
 type SessionDocument = {
   uid: string; matchId: string; foundCaseId: string; expiresAt: Timestamp; passed: boolean;
 };
 type AttemptDocument = { attempts: number; lockedUntil?: number };
+type VerificationReceipt = {
+  result: ReturnType<typeof verificationResult>;
+  handoffId?: string;
+  expiresAt: Timestamp;
+};
 type PendingMatch = { uid: string; attempts: number; nextAttemptAt: Timestamp };
-type HandoffResponse = HandoffRecord & { credentialExpiresAt?: string };
+type HandoffResponse = HandoffRecord & {
+  credentialExpiresAt?: string;
+  reservationExpiresAt?: string;
+  reviewRequested?: boolean;
+};
 
 function saved<T extends Versioned>(snapshot: DocumentSnapshot): T | null {
   const data = snapshot.data();
@@ -78,10 +101,18 @@ function serializeMatch(id: string, match: MatchDocument): CaseMatch {
   return { ...summary, id, createdAt: iso(createdAt) };
 }
 
+function reservationExpiry(handoff: HandoffDocument) {
+  return handoff.reservationExpiresAt ??
+    Timestamp.fromMillis(handoff.createdAt.toMillis() + HANDOFF_RESERVATION_MS);
+}
+
 function serializeHandoff(id: string, handoff: HandoffDocument, secret?: SecretDocument): HandoffResponse {
-  const { publicationVersion, createdAt, completedAt, ...shared } = handoff;
+  const { publicationVersion, createdAt, completedAt, reservationExpiresAt, status, ...shared } = handoff;
   return {
     ...shared, id, createdAt: iso(createdAt),
+    status: status === 'review' ? 'active' : status,
+    reservationExpiresAt: iso(reservationExpiry(handoff)),
+    ...(status === 'review' ? { reviewRequested: true } : {}),
     ...(completedAt ? { completedAt: iso(completedAt) } : {}),
     pin: secret?.pin ?? '',
     qrToken: secret?.qrToken ?? '',
@@ -89,11 +120,11 @@ function serializeHandoff(id: string, handoff: HandoffDocument, secret?: SecretD
   };
 }
 
-function issueCredential(): SecretDocument {
+function issueCredential(handoff: HandoffDocument): SecretDocument {
   return {
     pin: String(randomInt(1_000_000)).padStart(6, '0'),
     qrToken: randomBytes(24).toString('base64url'),
-    expiresAt: Timestamp.fromMillis(Date.now() + CREDENTIAL_LIFETIME),
+    expiresAt: Timestamp.fromMillis(Math.min(Date.now() + CREDENTIAL_LIFETIME, reservationExpiry(handoff).toMillis())),
     failures: 0,
   };
 }
@@ -107,12 +138,14 @@ function canonicalAnswer(answer: string) {
 }
 
 function notifyParticipants(
-  tx: Transaction, id: string, match: MatchDocument, event: 'suggestion' | 'ready' | 'complete', now: Timestamp,
+  tx: Transaction, id: string, match: MatchDocument, event: 'suggestion' | 'ready' | 'complete' | 'cancelled' | 'review', now: Timestamp,
 ) {
   const messages = {
     suggestion: ['Possible match', 'Open your case to review a possible match.'],
     ready: ['Handoff ready', 'Open the handoff to arrange a staffed public meeting.'],
-    complete: ['Handoff completed', 'Both participants confirmed the item exchange.'],
+    complete: ['Handoff completed', 'The item exchange has been recorded.'],
+    cancelled: ['Handoff cancelled', 'The reports are available for matching again.'],
+    review: ['Handoff needs staff review', 'A staff member needs to review the handoff before it can finish.'],
   };
   const [title, body] = messages[event];
   const recipients = [
@@ -141,16 +174,21 @@ export async function createReport(uid: string, input: IntakeRequest) {
     const [caseDoc, vaultDoc] = await tx.getAll(caseRef, vaultRef);
     const vault = saved<VaultDocument>(vaultDoc);
     const report = saved<CaseDocument>(caseDoc);
-    if (caseDoc.exists && !report || vaultDoc.exists && !vault ||
+    if (caseDoc.exists && !report || vaultDoc.exists && !vault || vault?.purging ||
         vault && (vault.ownerUid !== uid || vault.fingerprint !== fingerprint) ||
         report && (!vault?.ready || report.ownerUid !== uid)) {
       throw new ApiError(409, 'This report ID is already in use.');
     }
     if (report) return true;
-    if (!vault) tx.create(vaultRef, {
-      ...privateInput, ownerUid: uid, fingerprint, photoPaths, ready: false,
-      publicationVersion: PUBLICATION_VERSION, createdAt: batchDate,
-    } satisfies VaultDocument);
+    const pendingUntil = Timestamp.fromMillis(Date.now() + UPLOAD_LEASE_MS);
+    if (vault) {
+      tx.update(vaultRef, { pendingUntil });
+    } else {
+      tx.create(vaultRef, {
+        ...privateInput, ownerUid: uid, fingerprint, photoPaths, ready: false, pendingUntil,
+        publicationVersion: PUBLICATION_VERSION, createdAt: batchDate,
+      } satisfies VaultDocument);
+    }
     return false;
   });
 
@@ -169,13 +207,13 @@ export async function createReport(uid: string, input: IntakeRequest) {
     await db.runTransaction(async (tx) => {
       const [caseDoc, vaultDoc] = await tx.getAll(caseRef, vaultRef);
       const vault = saved<VaultDocument>(vaultDoc);
-      if (!vault || vault.ownerUid !== uid || vault.fingerprint !== fingerprint) {
+      if (!vault || vault.purging || vault.ownerUid !== uid || vault.fingerprint !== fingerprint) {
         throw new ApiError(409, 'This report reservation is unavailable.');
       }
       if (caseDoc.exists && !vault.ready) throw new ApiError(409, 'This report ID is already in use.');
       if (!caseDoc.exists) {
         tx.create(caseRef, pendingCase);
-        tx.update(vaultRef, { ready: true });
+        tx.update(vaultRef, { ready: true, pendingUntil: FieldValue.delete() });
         tx.create(matchQueue.doc(caseId), {
           uid, attempts: 0, nextAttemptAt: Timestamp.fromMillis(Date.now() + MATCH_SWEEP_INTERVAL),
         } satisfies PendingMatch);
@@ -205,7 +243,7 @@ async function getPrivateReportForOwner(uid: string, caseId: string) {
   const [caseDoc, vaultDoc] = await db.getAll(cases.doc(caseId), vaults.doc(caseId));
   const report = saved<CaseDocument>(caseDoc);
   const vault = saved<VaultDocument>(vaultDoc);
-  if (report?.ownerUid !== uid || vault?.ownerUid !== uid || !vault.ready) {
+  if (report?.ownerUid !== uid || vault?.ownerUid !== uid || !vault.ready || vault.purging) {
     throw new ApiError(404, 'Report not found.');
   }
   return vault;
@@ -285,7 +323,7 @@ function scoreCandidate(sourceId: string, source: CaseDocument, otherId: string,
   const [lost, found] = sourceIsLost ? [source, other] : [other, source];
   const distance = haversineDistanceMeters(lost.location.lat, lost.location.lng, found.location.lat, found.location.lng);
   const time = computeTimeScore(lost.timestamp, found.timestamp);
-  if (distance > 20_000 || time === 0) return null;
+  if (distance > MAX_MATCH_DISTANCE_METERS || time === 0) return null;
   const location = computeLocationScore(distance, lost.location.radiusMeters, found.location.radiusMeters);
   const sharedColors = lost.colors.filter((color) => found.colors.includes(color));
   const visual = lost.colors.length > 0 && found.colors.length > 0
@@ -313,15 +351,27 @@ export async function rankMatches(uid: string, caseId: string) {
   if (!source || source.ownerUid !== uid) throw new ApiError(404, 'Report not found.');
   if (!activeReport(source)) return [];
 
-  const snapshot = await cases
+  const window = matchWindow(source);
+  if (!window) return [];
+  const base = cases
     .where('publicationVersion', '==', PUBLICATION_VERSION)
     .where('type', '==', source.type === 'lost' ? 'found' : 'lost')
     .where('category', '==', source.category)
     .where('status', 'in', ELIGIBLE_STATUSES)
+    .where('timestamp', '>=', window.minTimestamp)
+    .where('timestamp', '<=', window.maxTimestamp)
+    .where('location.lat', '>=', window.minLat)
+    .where('location.lat', '<=', window.maxLat);
+  const snapshots = await Promise.all(window.longitudeRanges.map(([min, max]) => base
+    .where('location.lng', '>=', min)
+    .where('location.lng', '<=', max)
+    .orderBy('timestamp', 'desc')
+    .orderBy('location.lat')
+    .orderBy('location.lng')
     .orderBy('createdAt', 'desc')
-    .limit(MATCH_CANDIDATES).get();
+    .limit(Math.floor(MATCH_CANDIDATES / window.longitudeRanges.length)).get()));
 
-  const ranked = snapshot.docs.flatMap((doc) => {
+  const ranked = snapshots.flatMap(({ docs }) => docs).flatMap((doc) => {
     const candidate = saved<CaseDocument>(doc);
     if (!candidate || !activeReport(candidate) || candidate.ownerUid === uid) return [];
     const scored = scoreCandidate(caseId, source, doc.id, candidate);
@@ -383,19 +433,26 @@ export async function dismissMatch(uid: string, matchId: string) {
 }
 
 async function verificationContext(tx: Transaction, match: MatchDocument) {
-  const [lostDoc, foundDoc, vaultDoc] = await tx.getAll(
-    cases.doc(match.lostCaseId), cases.doc(match.foundCaseId), vaults.doc(match.foundCaseId),
+  const [lostDoc, foundDoc, lostVaultDoc, foundVaultDoc] = await tx.getAll(
+    cases.doc(match.lostCaseId), cases.doc(match.foundCaseId),
+    vaults.doc(match.lostCaseId), vaults.doc(match.foundCaseId),
   );
   const lost = saved<CaseDocument>(lostDoc);
   const found = saved<CaseDocument>(foundDoc);
-  const vault = saved<VaultDocument>(vaultDoc);
+  const lostVault = saved<VaultDocument>(lostVaultDoc);
+  const vault = saved<VaultDocument>(foundVaultDoc);
   if (!lost || !found || lost.ownerUid !== match.lostOwnerUid || found.ownerUid !== match.foundOwnerUid ||
       lost.ownerUid === found.ownerUid || lost.type !== 'lost' || found.type !== 'found' ||
-      !activeReport(lost) || !activeReport(found) || !vault?.ready || vault.ownerUid !== found.ownerUid ||
+      !activeReport(lost) || !activeReport(found) || !vault?.ready || !lostVault?.ready ||
+      vault.ownerUid !== found.ownerUid || lostVault.ownerUid !== lost.ownerUid ||
+      vault.purging || lostVault.purging || vault.activeHandoffId || lostVault.activeHandoffId ||
       !vault.privateClues.length) {
     throw new ApiError(409, 'The linked reports are unavailable for verification.');
   }
-  return { vault, lostRef: lostDoc.ref, foundRef: foundDoc.ref };
+  return {
+    vault, lostRef: lostDoc.ref, foundRef: foundDoc.ref,
+    lostVaultRef: lostVaultDoc.ref, foundVaultRef: foundVaultDoc.ref,
+  };
 }
 
 function lockError() {
@@ -439,13 +496,31 @@ function verificationResult(verificationId: string, result: CheckResult, attempt
   return {
     verificationId, result, modelUsed: 'Private detail check',
     overallScore: score, suspicionScore: 0, perQuestionScore: [score], attempts,
-    maxAttempts: MAX_VERIFICATION_ATTEMPTS, feedback: feedback[result], lockedUntil,
+    maxAttempts: MAX_VERIFICATION_ATTEMPTS, feedback: feedback[result],
+    ...(lockedUntil ? { lockedUntil } : {}),
   };
 }
 
-export async function submitVerification(uid: string, verificationId: string, answer: string) {
+export async function submitVerification(uid: string, verificationId: string, answer: string, requestId?: string) {
   const sessionRef = sessions.doc(verificationId);
+  const requestRef = requestId ? verificationRequests.doc(stableId(uid, verificationId, requestId)) : undefined;
+
   const outcome = await db.runTransaction(async (tx) => {
+    const receipt = requestRef &&
+      (await tx.get(requestRef)).data() as VerificationReceipt | undefined;
+    if (receipt && receipt.expiresAt.toMillis() > Date.now()) {
+      return { result: receipt.result, handoffId: receipt.handoffId };
+    }
+
+    // The receipt and any attempt or handoff are committed together. It contains no answer or pickup code.
+    function respond(result: VerificationReceipt['result'], handoffId?: string) {
+      const resultRecord = { result, ...(handoffId ? { handoffId } : {}) };
+      if (requestRef) tx.set(requestRef, {
+        ...resultRecord, expiresAt: Timestamp.fromMillis(Date.now() + SESSION_LIFETIME),
+      } satisfies VerificationReceipt);
+      return resultRecord;
+    }
+
     const session = (await tx.get(sessionRef)).data() as SessionDocument | undefined;
     if (!session || session.uid !== uid) throw new ApiError(404, 'Verification session not found.');
     const matchRef = matches.doc(session.matchId);
@@ -457,14 +532,15 @@ export async function submitVerification(uid: string, verificationId: string, an
     }
     const attempt = attemptDoc.data() as AttemptDocument | undefined ?? { attempts: 0 };
     if (session.passed && (match.status === 'verified' || match.status === 'completed')) {
-      return { result: verificationResult(verificationId, 'passed', attempt.attempts), handoffId: session.matchId };
+      return respond(verificationResult(verificationId, 'passed', attempt.attempts), session.matchId);
     }
     if (session.expiresAt.toMillis() <= Date.now() || match.status !== 'verifying') {
       throw new ApiError(409, 'Start verification again before submitting an answer.');
     }
-    const { vault, lostRef, foundRef } = await verificationContext(tx, match);
+    const { vault, lostRef, foundRef, lostVaultRef, foundVaultRef } = await verificationContext(tx, match);
     const locked = getActiveVerificationLock(attempt);
-    if (locked) return { result: verificationResult(verificationId, 'locked', attempt.attempts, locked) };
+    if (locked) return respond(verificationResult(verificationId, 'locked', attempt.attempts, locked));
+
     const submitted = canonicalAnswer(answer);
     const passed = vault.privateClues.map((clue) => equalSecret(canonicalAnswer(clue), submitted)).includes(true);
     if (!passed) {
@@ -475,9 +551,7 @@ export async function submitVerification(uid: string, verificationId: string, an
         detail: 'Repeated unsuccessful private-detail verification.', caseId: match.foundCaseId,
         createdAt: Timestamp.now(),
       });
-      return {
-        result: verificationResult(verificationId, lockedUntil ? 'locked' : 'failed', attempt.attempts, lockedUntil),
-      };
+      return respond(verificationResult(verificationId, lockedUntil ? 'locked' : 'failed', attempt.attempts, lockedUntil));
     }
 
     const pointId = /^[A-Za-z0-9_-]{1,128}$/.test(vault.holdingLocation) ? vault.holdingLocation : '';
@@ -491,19 +565,22 @@ export async function submitVerification(uid: string, verificationId: string, an
         : 'Agree on a staffed, public collection point.',
       ...(point ? { collectionPointId: pointId } : {}),
       confirmedByOwner: false, confirmedByFinder: false, createdAt: now,
+      reservationExpiresAt: Timestamp.fromMillis(now.toMillis() + HANDOFF_RESERVATION_MS),
     };
     tx.update(sessionRef, { passed: true });
     tx.update(matchRef, { status: 'verified' });
     tx.update(lostRef, { status: 'handoff', updatedAt: now });
     tx.update(foundRef, { status: 'handoff', updatedAt: now });
+    tx.update(lostVaultRef, { activeHandoffId: session.matchId });
+    tx.update(foundVaultRef, { activeHandoffId: session.matchId });
     tx.create(handoffs.doc(session.matchId), handoff);
-    tx.create(secrets.doc(session.matchId), issueCredential());
+    tx.create(secrets.doc(session.matchId), issueCredential(handoff));
     notifyParticipants(tx, session.matchId, match, 'ready', now);
-    return { result: verificationResult(verificationId, 'passed', attempt.attempts), handoffId: session.matchId };
+    return respond(verificationResult(verificationId, 'passed', attempt.attempts), session.matchId);
   });
 
   return outcome.handoffId
-    ? { ...outcome.result, ...(await readHandoff(uid, outcome.handoffId)) }
+    ? { ...outcome.result, ...(await readHandoff(uid, outcome.handoffId, false)) }
     : outcome.result;
 }
 
@@ -514,19 +591,99 @@ function participant(uid: string, handoff: HandoffDocument | null) {
   return handoff;
 }
 
-export async function readHandoff(uid: string, handoffId: string) {
+async function loadReservation(tx: Transaction, handoffId: string, handoff: HandoffDocument) {
+  const matchRef = matches.doc(handoff.matchId);
+  const [matchDoc, lostDoc, foundDoc, lostVaultDoc, foundVaultDoc] = await tx.getAll(
+    matchRef, cases.doc(handoff.lostCaseId), cases.doc(handoff.foundCaseId),
+    vaults.doc(handoff.lostCaseId), vaults.doc(handoff.foundCaseId),
+  );
+  const match = saved<MatchDocument>(matchDoc);
+  const lost = saved<CaseDocument>(lostDoc);
+  const found = saved<CaseDocument>(foundDoc);
+  const vaultDocs = [lostVaultDoc, foundVaultDoc];
+  const vaultsValid = vaultDocs.every((doc) => {
+    const vault = saved<VaultDocument>(doc);
+    if (handoff.reservationExpiresAt) return vault?.activeHandoffId === handoffId;
+    return !vault?.activeHandoffId || vault.activeHandoffId === handoffId;
+  });
+
+  if (!match || match.status !== 'verified' || handoff.matchId !== handoffId ||
+      match.lostCaseId !== handoff.lostCaseId || match.foundCaseId !== handoff.foundCaseId ||
+      match.lostOwnerUid !== handoff.ownerUid || match.foundOwnerUid !== handoff.finderUid ||
+      handoff.ownerUid === handoff.finderUid || lost?.ownerUid !== handoff.ownerUid ||
+      found?.ownerUid !== handoff.finderUid || lost.type !== 'lost' || found.type !== 'found' ||
+      lost.status !== 'handoff' || found.status !== 'handoff' || !vaultsValid) {
+    throw new ApiError(409, 'The linked cases are unavailable for this handoff.');
+  }
+  const reservedVaults = vaultDocs.filter((doc) => doc.get('activeHandoffId') === handoffId);
+  return { match, matchRef, lostRef: lostDoc.ref, foundRef: foundDoc.ref, reservedVaults };
+}
+
+type Reservation = Awaited<ReturnType<typeof loadReservation>>;
+type Disposition = 'return-to-matching' | 'mark-completed';
+
+function finishReservation(
+  tx: Transaction, handoffId: string, handoff: HandoffDocument, reservation: Reservation,
+  disposition: Disposition, now: Timestamp,
+): HandoffDocument {
+  const completed = disposition === 'mark-completed';
+  const status: HandoffDocument['status'] = completed ? 'completed' : 'cancelled';
+  const { match, matchRef, lostRef, foundRef, reservedVaults } = reservation;
+  const changes = completed ? {
+    status, completedAt: now, confirmedByOwner: handoff.confirmedByOwner,
+    confirmedByFinder: handoff.confirmedByFinder,
+  } : { status };
+  tx.update(handoffs.doc(handoffId), changes);
+  tx.update(matchRef, { status: completed ? 'completed' : 'rejected' });
+  const caseChange = { status: completed ? 'closed' : 'open', updatedAt: now };
+  tx.update(lostRef, caseChange);
+  tx.update(foundRef, caseChange);
+  reservedVaults.forEach(({ ref }) => tx.update(ref, { activeHandoffId: FieldValue.delete() }));
+  tx.delete(secrets.doc(handoffId));
+  notifyParticipants(tx, handoffId, match, completed ? 'complete' : 'cancelled', now);
+  return { ...handoff, ...changes };
+}
+
+async function cancelOrReview(tx: Transaction, handoffId: string, handoff: HandoffDocument) {
+  const reservation = await loadReservation(tx, handoffId, handoff);
+  const now = Timestamp.now();
+  if (!handoff.confirmedByOwner && !handoff.confirmedByFinder) {
+    return finishReservation(tx, handoffId, handoff, reservation, 'return-to-matching', now);
+  }
+  tx.update(handoffs.doc(handoffId), { status: 'review' });
+  tx.delete(secrets.doc(handoffId));
+  notifyParticipants(tx, handoffId, reservation.match, 'review', now);
+  return { ...handoff, status: 'review' as const };
+}
+
+function expired(handoff: HandoffDocument) {
+  return reservationExpiry(handoff).toMillis() <= Date.now();
+}
+
+export async function readHandoff(uid: string, handoffId: string, renewCredential = true) {
   return db.runTransaction(async (tx) => {
-    const shared = participant(uid, saved<HandoffDocument>(await tx.get(handoffs.doc(handoffId))));
-    if (shared.ownerUid !== uid || shared.confirmedByFinder || shared.status !== 'active') {
-      return { handoff: serializeHandoff(handoffId, shared) };
+    let handoff = participant(uid, saved<HandoffDocument>(await tx.get(handoffs.doc(handoffId))));
+    if (handoff.status === 'active' && expired(handoff)) handoff = await cancelOrReview(tx, handoffId, handoff);
+    if (handoff.ownerUid !== uid || handoff.confirmedByFinder || handoff.status !== 'active') {
+      return { handoff: serializeHandoff(handoffId, handoff) };
     }
+    await loadReservation(tx, handoffId, handoff);
     const ref = secrets.doc(handoffId);
     let secret = (await tx.get(ref)).data() as SecretDocument | undefined;
     if (!secret || secret.expiresAt.toMillis() <= Date.now()) {
-      secret = issueCredential();
-      tx.set(ref, secret);
+      secret = renewCredential ? issueCredential(handoff) : undefined;
+      if (secret) tx.set(ref, secret);
     }
-    return { handoff: serializeHandoff(handoffId, shared, secret) };
+    return { handoff: serializeHandoff(handoffId, handoff, secret) };
+  });
+}
+
+export async function cancelHandoff(uid: string, handoffId: string) {
+  return db.runTransaction(async (tx) => {
+    const handoff = participant(uid, saved<HandoffDocument>(await tx.get(handoffs.doc(handoffId))));
+    if (handoff.status === 'completed') throw new ApiError(409, 'This handoff is already completed.');
+    const changed = handoff.status === 'active' ? await cancelOrReview(tx, handoffId, handoff) : handoff;
+    return { handoff: serializeHandoff(handoffId, changed) };
   });
 }
 
@@ -534,26 +691,18 @@ export async function confirmHandoff(uid: string, handoffId: string, credential:
   const ref = handoffs.doc(handoffId);
   const secretRef = secrets.doc(handoffId);
   const outcome = await db.runTransaction(async (tx) => {
-    const shared = participant(uid, saved<HandoffDocument>(await tx.get(ref)));
-    const finder = uid === shared.finderUid;
-    const side = finder ? 'confirmedByFinder' : 'confirmedByOwner';
-    if (shared[side] || shared.status === 'completed') return serializeHandoff(handoffId, shared);
-    if (shared.status !== 'active') throw new ApiError(409, 'This handoff is no longer active.');
-    const matchRef = matches.doc(shared.matchId);
-    const [matchDoc, lostDoc, foundDoc, secretDoc] = await tx.getAll(
-      matchRef, cases.doc(shared.lostCaseId), cases.doc(shared.foundCaseId), secretRef,
-    );
-    const match = saved<MatchDocument>(matchDoc);
-    const lost = saved<CaseDocument>(lostDoc);
-    const found = saved<CaseDocument>(foundDoc);
-    if (!match || match.status !== 'verified' || shared.matchId !== handoffId ||
-        match.lostCaseId !== shared.lostCaseId || match.foundCaseId !== shared.foundCaseId ||
-        match.lostOwnerUid !== shared.ownerUid || match.foundOwnerUid !== shared.finderUid ||
-        lost?.ownerUid !== shared.ownerUid || found?.ownerUid !== shared.finderUid ||
-        lost.status !== 'handoff' || found.status !== 'handoff') {
-      throw new ApiError(409, 'The linked cases are unavailable for confirmation.');
+    const handoff = participant(uid, saved<HandoffDocument>(await tx.get(ref)));
+    if (handoff.status === 'completed') return serializeHandoff(handoffId, handoff);
+    if (handoff.status !== 'active') throw new ApiError(409, 'This handoff is no longer active.');
+    if (expired(handoff)) {
+      return serializeHandoff(handoffId, await cancelOrReview(tx, handoffId, handoff));
     }
-    const secret = secretDoc.data() as SecretDocument | undefined;
+
+    const finder = uid === handoff.finderUid;
+    const side = finder ? 'confirmedByFinder' : 'confirmedByOwner';
+    if (handoff[side]) return serializeHandoff(handoffId, handoff);
+    const reservation = await loadReservation(tx, handoffId, handoff);
+    const secret = (await tx.get(secretRef)).data() as SecretDocument | undefined;
     if (finder) {
       if (!credential) throw new ApiError(400, 'Enter the owner’s handoff PIN or QR code.');
       if (!secret || secret.expiresAt.toMillis() <= Date.now()) {
@@ -567,28 +716,102 @@ export async function confirmHandoff(uid: string, handoffId: string, credential:
         tx.update(secretRef, { failures: secret.failures + 1 });
         return new ApiError(403, 'The handoff code does not match.');
       }
-      tx.delete(secretRef);
     }
 
-    shared[side] = true;
-    if (shared.confirmedByOwner && shared.confirmedByFinder) {
-      const now = Timestamp.now();
-      shared.status = 'completed';
-      shared.completedAt = now;
-      tx.update(ref, { [side]: true, status: 'completed', completedAt: now });
-      tx.update(matchRef, { status: 'completed' });
-      tx.update(lostDoc.ref, { status: 'closed', updatedAt: now });
-      tx.update(foundDoc.ref, { status: 'closed', updatedAt: now });
-      notifyParticipants(tx, handoffId, match, 'complete', now);
-    } else {
-      tx.update(ref, { [side]: true });
+    handoff[side] = true;
+    if (handoff.confirmedByOwner && handoff.confirmedByFinder) {
+      const completed = finishReservation(tx, handoffId, handoff, reservation, 'mark-completed', Timestamp.now());
+      return serializeHandoff(handoffId, completed);
     }
-    const credentialForOwner = !finder && !shared.confirmedByFinder && secret &&
+    if (finder) tx.delete(secretRef);
+    tx.update(ref, { [side]: true });
+    const credentialForOwner = !finder && secret &&
       secret.expiresAt.toMillis() > Date.now() ? secret : undefined;
-    return serializeHandoff(handoffId, shared, credentialForOwner);
+    return serializeHandoff(handoffId, handoff, credentialForOwner);
   });
   if (outcome instanceof ApiError) throw outcome;
   return { handoff: outcome };
+}
+
+export async function loadHandoffsForReview() {
+  const reviews = await handoffs.where('publicationVersion', '==', PUBLICATION_VERSION)
+    .where('status', '==', 'review').orderBy('createdAt').limit(50).get();
+  return { handoffs: reviews.docs.map((doc) => serializeHandoff(doc.id, saved<HandoffDocument>(doc)!)) };
+}
+
+export async function resolveHandoff(uid: string, handoffId: string, disposition: Disposition) {
+  return db.runTransaction(async (tx) => {
+    const handoff = saved<HandoffDocument>(await tx.get(handoffs.doc(handoffId)));
+    if (!handoff) throw new ApiError(404, 'Handoff not found.');
+    const target = disposition === 'mark-completed' ? 'completed' : 'cancelled';
+    if (handoff.status === target) return { handoff: serializeHandoff(handoffId, handoff) };
+    if (handoff.status !== 'review') throw new ApiError(409, 'This handoff is unavailable for staff review.');
+    const reservation = await loadReservation(tx, handoffId, handoff);
+    const now = Timestamp.now();
+    const resolved = finishReservation(tx, handoffId, handoff, reservation, disposition, now);
+    tx.create(auditLogs.doc(), {
+      actorUid: uid, eventType: 'HANDOFF_RECONCILED', severity: 'medium',
+      detail: disposition === 'mark-completed' ? 'Staff recorded a completed handoff.' : 'Staff returned both reports to matching.',
+      caseId: handoff.foundCaseId, createdAt: now,
+    });
+    return { handoff: serializeHandoff(handoffId, resolved) };
+  });
+}
+
+export async function expireAbandonedHandoffs() {
+  const cutoff = Timestamp.fromMillis(Date.now() - HANDOFF_RESERVATION_MS);
+  const due = await handoffs.where('publicationVersion', '==', PUBLICATION_VERSION)
+    .where('status', '==', 'active').where('createdAt', '<=', cutoff).orderBy('createdAt').limit(5).get();
+
+  const results = await Promise.allSettled(due.docs.map(({ ref }) => db.runTransaction(async (tx) => {
+    const handoff = saved<HandoffDocument>(await tx.get(ref));
+    if (handoff?.status !== 'active' || !expired(handoff)) return;
+    try {
+      await cancelOrReview(tx, ref.id, handoff);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      // A stale record must never change newer reservations or block later expiry work.
+      tx.update(ref, { status: 'review' });
+      tx.delete(secrets.doc(ref.id));
+      tx.create(auditLogs.doc(), {
+        actorUid: 'system', eventType: 'HANDOFF_LINK_REVIEW', severity: 'high',
+        detail: 'An expired handoff had inconsistent case or match links.', caseId: handoff.foundCaseId,
+        createdAt: Timestamp.now(),
+      });
+    }
+  })));
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      console.warn('Handoff expiry could not finish', (result.reason as { code?: number } | undefined)?.code ?? 'retry');
+    }
+  }
+}
+
+export function startWorkflowSweeper(intervalMs = MATCH_SWEEP_INTERVAL, hourly?: () => Promise<unknown>) {
+  let sweeping = false;
+  let nextMaintenanceAt = 0;
+  function sweep() {
+    if (sweeping) return;
+    sweeping = true;
+    if (hourly && Date.now() >= nextMaintenanceAt) {
+      nextMaintenanceAt = Date.now() + 60 * 60_000;
+      void Promise.resolve().then(hourly).catch((error: { code?: number }) => {
+        console.warn('Hourly cleanup will retry', error?.code ?? 'retry');
+      });
+    }
+    void Promise.allSettled([retryPendingMatches(), expireAbandonedHandoffs()]).then((results) => {
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          console.warn('Workflow sweep will retry', (result.reason as { code?: number } | undefined)?.code ?? 'retry');
+        }
+      }
+      sweeping = false;
+    });
+  }
+  sweep();
+  const timer = setInterval(sweep, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 export async function archiveReport(uid: string, caseId: string) {

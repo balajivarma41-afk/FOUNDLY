@@ -80,6 +80,26 @@ html:has(dialog:modal) {
   z-index: 10;
 }
 
+.leaflet-container .leaflet-control-attribution {
+  background: #fff;
+  color: #334155;
+}
+
+.leaflet-container .leaflet-control-attribution a {
+  color: #1d4ed8;
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.dark .leaflet-container .leaflet-control-attribution {
+  background: #0b1020;
+  color: #e2e8f0;
+}
+
+.dark .leaflet-container .leaflet-control-attribution a {
+  color: #93c5fd;
+}
+
 .dark .leaflet-tile-pane {
   filter: invert(100%) hue-rotate(195deg) brightness(88%) contrast(92%) saturate(75%);
 }

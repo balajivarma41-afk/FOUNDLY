@@ -45,6 +45,7 @@ export const matchSchema = z.strictObject({ matchId: id });
 export const verifySubmitSchema = z.strictObject({
   verificationId: id,
   answers: z.tuple([z.string().trim().min(1).max(240)]),
+  requestId: id.optional(),
 });
 export const handoffReadSchema = z.strictObject({ handoffId: id });
 export const handoffConfirmSchema = z.strictObject({
@@ -52,10 +53,9 @@ export const handoffConfirmSchema = z.strictObject({
   credential: optionalText(260),
 });
 
-export const previewSchema = z.object({
-  title: optionalText(160),
-  description: optionalText(2000),
-  language: language.default('en'),
+export const handoffResolveSchema = z.strictObject({
+  handoffId: id,
+  disposition: z.enum(['return-to-matching', 'mark-completed']),
 });
 
 export const chatSchema = z.strictObject({

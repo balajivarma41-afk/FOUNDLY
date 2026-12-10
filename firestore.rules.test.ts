@@ -13,7 +13,7 @@ const report = { ownerUid, visibility: 'public', publicationVersion };
 const match = { lostOwnerUid: ownerUid, foundOwnerUid: finderUid, publicationVersion };
 const handoff = { ownerUid, finderUid, publicationVersion };
 const notification = { uid: ownerUid, read: false, publicationVersion };
-const privateCollections = ['caseVault', 'verificationSessions', 'verificationAttempts', 'handoffSecrets', 'quotaBuckets', 'matchQueue'];
+const privateCollections = ['caseVault', 'verificationSessions', 'verificationAttempts', 'verificationRequests', 'handoffSecrets', 'quotaBuckets', 'matchQueue'];
 
 let environment: RulesTestEnvironment;
 
@@ -32,6 +32,7 @@ before(async () => {
     batch.set(database.doc('cases/rules-public'), report);
     batch.set(database.doc('cases/rules-private'), { ...report, visibility: 'private' });
     batch.set(database.doc('cases/rules-legacy'), { ownerUid, visibility: 'public' });
+    batch.set(database.doc('users/' + ownerUid), { uid: ownerUid, displayName: 'Synthetic Profile' });
     batch.set(database.doc('matches/rules-match'), match);
     batch.set(database.doc('matches/rules-legacy'), { lostOwnerUid: ownerUid, foundOwnerUid: finderUid });
     batch.set(database.doc('handoffs/rules-handoff'), handoff);
@@ -97,4 +98,27 @@ test('private original uploads cannot be read directly from Cloud Storage', asyn
   const original = bucket.ref('case-originals/rules-public/1');
   const failure = await assertFails(original.getMetadata());
   assert.equal((failure as { code?: string }).code, 'storage/unauthorized');
+});
+
+test('profiles are readable by their owner and staff only', async () => {
+  const ownerDatabase = environment.authenticatedContext(ownerUid, owner).firestore();
+  const visitorDatabase = environment.authenticatedContext(visitorUid, owner).firestore();
+  const staffDatabase = environment.authenticatedContext('rules-staff', { ...owner, admin: true }).firestore();
+  const guestDatabase = environment.unauthenticatedContext().firestore();
+  const path = 'users/' + ownerUid;
+  assert.equal((await assertSucceeds(ownerDatabase.doc(path).get())).data()?.displayName, 'Synthetic Profile');
+  await assertSucceeds(staffDatabase.doc(path).get());
+  await assertSucceeds(staffDatabase.collection('users').get());
+  await assertFails(visitorDatabase.doc(path).get());
+  await assertFails(guestDatabase.doc(path).get());
+  await assertFails(ownerDatabase.collection('users').get());
+});
+
+test('public case lists enforce the maximum page size', async () => {
+  const database = environment.unauthenticatedContext().firestore();
+  const query = database.collection('cases').where('publicationVersion', '==', 2).where('visibility', '==', 'public');
+  const page = await assertSucceeds(query.limit(60).get());
+  assert.deepEqual(page.docs.map((record) => record.id), ['rules-public']);
+  await assertFails(query.get());
+  await assertFails(query.limit(61).get());
 });

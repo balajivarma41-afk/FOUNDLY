@@ -4,6 +4,7 @@ const origin = 'http://127.0.0.1:4173';
 
 export default defineConfig({
   testDir: './tests/browser',
+  testMatch: 'navigation.spec.ts',
   outputDir: './build/playwright-results',
   forbidOnly: Boolean(process.env.CI),
   use: {

@@ -11,11 +11,12 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "tsx --test src/utils/scoring.test.ts src/components/ItemVisual.test.ts src/services/agentApiResponse.test.ts src/services/handoffConfirmation.test.ts server/report.test.ts server/verificationAttempts.test.ts functions/json.test.ts",
+    "test": "tsx --test src/utils/scoring.test.ts src/components/ItemVisual.test.ts src/services/agentApiResponse.test.ts src/services/handoffConfirmation.test.ts server/report.test.ts server/matchWindow.test.ts server/verificationAttempts.test.ts functions/json.test.ts",
     "test:integration": "npx --yes firebase-tools@15.39.0 --project demo-foundly --config firebase.test.json emulators:exec --only auth,firestore,storage \"bun run test:emulator\"",
     "test:emulator": "tsx --test --test-concurrency=1 firestore.rules.test.ts tests/recovery.integration.ts",
     "test:e2e": "playwright test",
-    "test:build-size": "node scripts/check-build-size.mjs"
+    "test:build-size": "node scripts/check-build-size.mjs",
+    "test:e2e:recovery": "npx --yes firebase-tools@15.39.0 --project demo-foundly --config firebase.test.json emulators:exec --only auth,firestore,storage \"playwright test --config playwright.recovery.config.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Archive, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { AuditLogEntry, CaseFile } from '../types/foundly.ts';
+import type { AuditLogEntry, CaseFile, HandoffDisposition, HandoffRecord } from '../types/foundly.ts';
 
 interface AdminPanelViewProps {
   cases: CaseFile[];
   auditLogs: AuditLogEntry[];
+  handoffReviews: HandoffRecord[];
+  onRefreshHandoffs: () => Promise<void>;
+  onResolveHandoff: (handoffId: string, disposition: HandoffDisposition) => Promise<void>;
   isAdmin: boolean;
   isSignedIn: boolean;
   onSignIn: () => void;
@@ -16,6 +19,9 @@ interface AdminPanelViewProps {
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   cases,
   auditLogs,
+  handoffReviews,
+  onRefreshHandoffs,
+  onResolveHandoff,
   isAdmin,
   isSignedIn,
   onSignIn,
@@ -24,6 +30,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onOpenCase,
 }) => {
   const [severityFilter, setSeverityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
+
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+
+  async function reviewAction(action: () => Promise<void>, focusHeading = false) {
+    setReviewBusy(true);
+    setReviewError('');
+    try {
+      await action();
+      if (focusHeading) reviewHeading.current?.focus();
+    } catch {
+      setReviewError('Could not update the review queue. Refresh it before trying again.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
 
   // Hard defense-in-depth authorization gate: never render audit logs or moderation controls to non-admins
   if (!isAdmin) {
@@ -80,6 +103,42 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         </div>
 
       </div>
+
+      <section className="rounded-xl border border-slate-300 p-5 space-y-4 dark:border-slate-700"
+        aria-labelledby="staff-review-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="staff-review-heading" tabIndex={-1} ref={reviewHeading} className="font-display text-lg font-semibold">
+            Handoffs awaiting staff review
+          </h2>
+          <button type="button" disabled={reviewBusy} className="rounded border border-slate-400 px-3 py-2"
+            onClick={() => void reviewAction(onRefreshHandoffs)}>
+            Refresh review queue
+          </button>
+        </div>
+        <p>Confirm physical custody with the participants before resolving a handoff.</p>
+        <p role="alert" className={reviewError ? 'text-red-700 dark:text-red-300' : 'sr-only'}>{reviewError}</p>
+        {handoffReviews.length === 0 && <p>There are no handoffs awaiting review.</p>}
+        {handoffReviews.map((item) => (
+          <div key={item.id} className="space-y-2 border-t border-slate-300 pt-3 dark:border-slate-700">
+            <p>{item.meetupSuggestion}</p>
+            <p>Owner receipt {item.confirmedByOwner ? 'recorded' : 'pending'} · Finder delivery {item.confirmedByFinder ? 'recorded' : 'pending'}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="rounded border border-slate-400 px-3 py-2"
+                onClick={() => onOpenCase(item.lostCaseId)}>Open lost report</button>
+              <button type="button" className="rounded border border-slate-400 px-3 py-2"
+                onClick={() => onOpenCase(item.foundCaseId)}>Open found report</button>
+              <button type="button" disabled={reviewBusy} className="rounded border border-slate-400 px-3 py-2"
+                onClick={() => void reviewAction(() => onResolveHandoff(item.id, 'return-to-matching'), true)}>
+                Return reports to matching
+              </button>
+              <button type="button" disabled={reviewBusy} className="rounded bg-amber-500 px-3 py-2 text-slate-950"
+                onClick={() => void reviewAction(() => onResolveHandoff(item.id, 'mark-completed'), true)}>
+                Record completed pickup
+              </button>
+            </div>
+          </div>
+        ))}
+      </section>
 
       {/* Fraud Shield Audit Log */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-4">

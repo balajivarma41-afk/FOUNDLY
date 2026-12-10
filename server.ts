@@ -6,14 +6,14 @@ import express, { type ErrorRequestHandler, type NextFunction, type Request, typ
 import type { ZodType } from 'zod';
 import firebaseConfig from './firebase-applet-config.json';
 import {
-  casePhotoSchema, caseSchema, chatSchema, handoffConfirmSchema, handoffReadSchema, intakeSchema, matchSchema,
-  preventionTipsSchema, previewSchema, searchGroundingSchema, semanticSearchSchema, translateSchema, verifySubmitSchema,
+  casePhotoSchema, caseSchema, chatSchema, handoffConfirmSchema, handoffReadSchema, handoffResolveSchema, intakeSchema, matchSchema,
+  preventionTipsSchema, searchGroundingSchema, semanticSearchSchema, translateSchema, verifySubmitSchema,
 } from './server/schemas.ts';
 import { ApiError, chargeQuota, isAdmin, requireAuth, type AuthenticatedRequest } from './server/security.ts';
 import * as ai from './server/ai.ts';
 import {
-  archiveReport, confirmHandoff, createReport, dismissMatch, loadAuditLogs, MATCH_SWEEP_INTERVAL,
-  rankMatches, readHandoff, readPrivatePhoto, readPrivateReport, retryPendingMatches, startVerification, submitVerification,
+  archiveReport, cancelHandoff, confirmHandoff, createReport, dismissMatch, loadAuditLogs, loadHandoffsForReview,
+  rankMatches, readHandoff, readPrivatePhoto, readPrivateReport, resolveHandoff, startVerification, startWorkflowSweeper, submitVerification,
 } from './server/workflow.ts';
 
 const port = Number(process.env.PORT ?? 3000);
@@ -91,14 +91,21 @@ async function startServer() {
     }
   });
 
-  api.get('/admin/audit-logs', async (req, res, next) => {
-    try {
-      await chargeQuota((req as AuthenticatedRequest).account.uid, 'workflow');
-      res.json({ auditLogs: await loadAuditLogs() });
-    } catch (error) {
-      next(error);
-    }
-  });
+  function adminGet(route: string, handler: () => Promise<unknown>) {
+    api.get('/admin' + route, async (req, res, next) => {
+      try {
+        await chargeQuota((req as AuthenticatedRequest).account.uid, 'workflow');
+        res.json(await handler());
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
+
+  adminGet('/audit-logs', async () => ({ auditLogs: await loadAuditLogs() }));
+  adminGet('/handoffs/review', loadHandoffsForReview);
+  post('/admin/handoffs/resolve', handoffResolveSchema, ({ handoffId, disposition }, uid) =>
+    resolveHandoff(uid, handoffId, disposition));
 
   post('/admin/cases/archive', caseSchema, ({ caseId }, uid) => archiveReport(uid, caseId));
   post('/agent/intake', intakeSchema, (input, uid) => createReport(uid, input), 'intake');
@@ -107,12 +114,12 @@ async function startServer() {
   post('/agent/match', caseSchema, async ({ caseId }, uid) => ({ matches: await rankMatches(uid, caseId) }));
   post('/agent/match/dismiss', matchSchema, ({ matchId }, uid) => dismissMatch(uid, matchId));
   post('/agent/verify/start', matchSchema, ({ matchId }, uid) => startVerification(uid, matchId));
-  post('/agent/verify/submit', verifySubmitSchema, ({ verificationId, answers }, uid) =>
-    submitVerification(uid, verificationId, answers[0]));
+  post('/agent/verify/submit', verifySubmitSchema, ({ verificationId, answers, requestId }, uid) =>
+    submitVerification(uid, verificationId, answers[0], requestId));
   post('/agent/handoff/read', handoffReadSchema, ({ handoffId }, uid) => readHandoff(uid, handoffId));
   post('/agent/handoff/confirm', handoffConfirmSchema, ({ handoffId, credential }, uid) =>
     confirmHandoff(uid, handoffId, credential));
-  post('/agent/preview', previewSchema, ai.preview, 'ai');
+  post('/agent/handoff/cancel', handoffReadSchema, ({ handoffId }, uid) => cancelHandoff(uid, handoffId));
   post('/agent/translate', translateSchema, ai.translate, 'ai');
   post('/agent/chat', chatSchema, ai.chat, 'ai');
   post('/agent/search-grounding', searchGroundingSchema, ai.searchGrounding, 'ai');
@@ -138,16 +145,8 @@ async function startServer() {
 
   const server = http.createServer({ headersTimeout: 10_000, requestTimeout: 45_000 }, app);
   if (production) {
-    let sweeping = false;
-    const retryTimer = setInterval(() => {
-      if (sweeping) return;
-      sweeping = true;
-      void retryPendingMatches()
-        .catch((error: { code?: number }) => console.warn('Could not sweep pending matches', error.code ?? 'retry'))
-        .finally(() => { sweeping = false; });
-    }, MATCH_SWEEP_INTERVAL);
-    retryTimer.unref();
-    server.once('close', () => clearInterval(retryTimer));
+    const { purgeAbandonedUploads } = await import('./server/reportCleanup.ts');
+    server.once('close', startWorkflowSweeper(undefined, purgeAbandonedUploads));
     const dist = path.resolve(process.cwd(), 'dist');
     app.use(express.static(dist));
     app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));

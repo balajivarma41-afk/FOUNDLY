@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -8,14 +8,14 @@ import {
   Mic,
   MicOff,
   ShieldAlert,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
 import type { CaseFile, CaseType, CollectionPoint, LanguageCode } from '../types/foundly.ts';
 import { agentApi } from '../services/agentApi.ts';
 import { compressImageFile } from '../utils/sound.ts';
-import { LeafletMap } from './LeafletMap.tsx';
+
+const LeafletMap = lazy(() => import('./LeafletMap.tsx').then((module) => ({ default: module.LeafletMap })));
 
 interface ReportWizardProps {
   initialType: CaseType;
@@ -73,7 +73,9 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const [material, setMaterial] = useState('');
   const [secretClues, setSecretClues] = useState('');
   const [sensitiveFlag, setSensitiveFlag] = useState(false);
-  const [aiCaption, setAiCaption] = useState('');
+  const [locationMethod, setLocationMethod] = useState<'landmark' | 'manual'>('landmark');
+  const [landmarkId, setLandmarkId] = useState('');
+  const [showMap, setShowMap] = useState(false);
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
   const [address, setAddress] = useState('');
@@ -85,7 +87,6 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const [holdingLocation, setHoldingLocation] = useState('with finder');
 
   const [isListening, setIsListening] = useState(false);
-  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const attemptIds = useRef(new Map<string, string>());
@@ -97,9 +98,21 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const colors = colorsText.split(',').map((color) => color.trim()).filter(Boolean);
   const lat = Number(latitude);
   const lng = Number(longitude);
-  const validCoordinates = Boolean(latitude && longitude) &&
-    Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
-  const pin: [number, number] | undefined = validCoordinates ? [lat, lng] : undefined;
+  const pin: [number, number] | undefined = latitude && longitude && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
+    ? [lat, lng]
+    : undefined;
+  const landmarks = collectionPoints.filter((point) =>
+    point.name.trim().length >= 2 && Math.abs(point.lat) <= 90 && Math.abs(point.lng) <= 180
+  );
+  const landmark = landmarks.find((point) => point.id === landmarkId);
+  const location = locationMethod === 'landmark'
+    ? landmark && { lat: landmark.lat, lng: landmark.lng, address: landmark.name.trim(), radiusMeters }
+    : pin && { lat, lng, address: address.trim(), radiusMeters };
+  const missingLocation = locationMethod === 'landmark'
+    ? 'Select a nearby landmark or enter coordinates.'
+    : 'Enter a valid latitude and longitude or choose a point on the map.';
+  const locationError = !location ? missingLocation
+    : location.address.length < 2 ? 'Enter a general area of at least 2 characters.' : '';
 
   useEffect(() => {
     if (previousStep.current !== step) stepHeadingRef.current?.focus();
@@ -181,37 +194,6 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
     setLongitude(String(newLng));
   }, []);
 
-  const runInstantAiPreview = async () => {
-    if (!title.trim() && !description.trim()) {
-      setError('Enter a title or description to preview item details.');
-      return;
-    }
-    setError(null);
-    setIsPreviewLoading(true);
-    try {
-      const resp = await agentApi.previewIntake({
-        title: title.trim(),
-        description: description.trim(),
-        language: reportLang,
-      });
-      const p = resp.preview;
-      if (p.category && CATEGORIES.includes(p.category)) setCategory(p.category);
-      if (p.brand) setBrand(p.brand.slice(0, 80));
-      if (p.colors?.length) setColorsText(p.colors.filter((color) => color.length <= 24).slice(0, 6).join(', '));
-      if (p.material) setMaterial(p.material.slice(0, 80));
-      if (p.hasPersonalDocs) setSensitiveFlag(true);
-      const caption = p.aiCaption;
-      if (caption) {
-        setAiCaption(caption);
-        setTitle((previous) => previous.trim() ? previous : caption.slice(0, 140));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'AI preview failed.');
-    } finally {
-      setIsPreviewLoading(false);
-    }
-  };
-
   const goToStep = (nextStep: ReportStep) => {
     if (isSubmitting || nextStep === step) return;
     if (nextStep > step) {
@@ -225,15 +207,10 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         setError('Enter up to six colors, each no longer than 24 characters.');
         return;
       }
-      if (nextStep === 3 && !validCoordinates) {
-        setStep(2);
-        setError('Choose a pin on the map or enter a valid latitude and longitude.');
-        return;
-      }
       if (nextStep === 3) {
-        if (address.trim().length < 2) {
+        if (locationError) {
           setStep(2);
-          setError('Enter a landmark or general area of at least 2 characters.');
+          setError(locationError);
           return;
         }
         const time = Date.parse(timestamp);
@@ -248,6 +225,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
     speechRef.current = null;
     session?.abort();
     setIsListening(false);
+    setShowMap(false);
     setError(null);
     setStep(nextStep);
   };
@@ -255,6 +233,11 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step !== 3 || isSubmitting) return;
+    if (!location || locationError) {
+      setStep(2);
+      setError(locationError);
+      return;
+    }
     const privateClues = [...new Set(secretClues.split('\n').map((line) => line.trim()).filter(Boolean))];
     if (type === 'found' && privateClues.length === 0) {
       setError('Add at least one private clue the owner would know.');
@@ -279,7 +262,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         brand: brand.trim(),
         material: material.trim(),
         colors,
-        location: { lat, lng, address: address.trim(), radiusMeters },
+        location,
         holdingLocation: type === 'found' ? holdingLocation : undefined,
         timestamp: new Date(timestamp).toISOString(),
         images,
@@ -518,37 +501,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
               />
             </div>
 
-            {/* Instant Low-Latency AI Preview */}
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-amber-500" />
-                  Instant AI Intake Preview (Low-Latency)
-                </p>
-                <p role="status" className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  {isPreviewLoading
-                    ? 'Scanning the report.'
-                    : aiCaption || 'Preview suggested category, colors, brand, and material before submitting.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isPreviewLoading}
-                onClick={runInstantAiPreview}
-                className="shrink-0 inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-              >
-                {isPreviewLoading ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Scanning...
-                  </>
-                ) : (
-                  'Run Fast AI Preview'
-                )}
-              </button>
-            </div>
-
-            {/* Editable Extracted Public Fields */}
+            {/* Optional item attributes */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label htmlFor="report-category" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -616,7 +569,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 onClick={() => goToStep(2)}
                 className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
               >
-                Next: Pin Location &amp; Time
+                Next: Location &amp; Time
               </button>
             </div>
           </div>
@@ -629,90 +582,175 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 <MapPin className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                 {type === 'lost' ? 'Where did you last see it?' : 'Where did you find it?'}
               </h3>
-              <p id="report-coordinates-hint" className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                Enter coordinates or select a point on the map. The public listing shows only an approximate location.
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                The public listing shows only an approximate area.
               </p>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="report-latitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Latitude
-                  </label>
+              <fieldset className="mt-4 space-y-2">
+                <legend className="mb-1 text-sm font-medium">Location method</legend>
+                <label className="flex items-center gap-2 text-sm">
                   <input
-                    id="report-latitude"
-                    type="number"
-                    inputMode="decimal"
-                    min={-90}
-                    max={90}
-                    step="any"
-                    required
-                    value={latitude}
-                    onChange={(event) => setLatitude(event.target.value)}
-                    aria-describedby="report-coordinates-hint"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    type="radio"
+                    name="report-location-method"
+                    value="landmark"
+                    checked={locationMethod === 'landmark'}
+                    onChange={() => {
+                      setLocationMethod('landmark');
+                      setShowMap(false);
+                      setError(null);
+                    }}
+                    className="size-4 accent-amber-500"
                   />
-                </div>
-                <div>
-                  <label htmlFor="report-longitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Longitude
-                  </label>
+                  Choose a nearby landmark
+                </label>
+                <label className="flex items-center gap-2 text-sm">
                   <input
-                    id="report-longitude"
-                    type="number"
-                    inputMode="decimal"
-                    min={-180}
-                    max={180}
-                    step="any"
-                    required
-                    value={longitude}
-                    onChange={(event) => setLongitude(event.target.value)}
-                    aria-describedby="report-coordinates-hint"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    type="radio"
+                    name="report-location-method"
+                    value="manual"
+                    checked={locationMethod === 'manual'}
+                    onChange={() => {
+                      setLocationMethod('manual');
+                      setError(null);
+                    }}
+                    className="size-4 accent-amber-500"
                   />
+                  Enter coordinates or use the map
+                </label>
+              </fieldset>
+
+              {locationMethod === 'landmark' ? (
+                <div className="mt-4">
+                  <label htmlFor="report-landmark" className="block text-sm font-medium">Nearby landmark</label>
+                  <p id="report-landmark-help" className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    {landmarks.length
+                      ? 'Choose the staffed collection point nearest the location you are reporting.'
+                      : 'No staffed landmarks are listed. You can enter coordinates or load the map.'}
+                  </p>
+                  <select
+                    id="report-landmark"
+                    aria-describedby="report-landmark-help"
+                    required
+                    disabled={landmarks.length === 0}
+                    value={landmarkId}
+                    onChange={(event) => {
+                      setLandmarkId(event.target.value);
+                      setError(null);
+                    }}
+                    className="mt-2 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="">Select a nearby landmark</option>
+                    {landmarks.map((point) => (
+                      <option key={point.id} value={point.id}>{point.name} ({point.address})</option>
+                    ))}
+                  </select>
                 </div>
-              </div>
-              <div className="mt-3">
-                <LeafletMap
-                  center={pin ?? CAMPUS_CENTER}
-                  zoom={15}
-                  mode="picker"
-                  pickerPosition={pin}
-                  pickerRadiusMeters={radiusMeters}
-                  onPickLocation={pickLocation}
-                  className="h-72 w-full rounded-xl overflow-hidden"
-                />
-              </div>
+              ) : (
+                <div className="mt-4 space-y-4">
+                  <p id="report-coordinates-hint" className="text-xs text-slate-600 dark:text-slate-400">
+                    Enter latitude and longitude in decimal degrees, or load the map to place a pin.
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="report-latitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Latitude
+                      </label>
+                      <input
+                        id="report-latitude"
+                        type="number"
+                        inputMode="decimal"
+                        min={-90}
+                        max={90}
+                        step="any"
+                        required
+                        value={latitude}
+                        onChange={(event) => setLatitude(event.target.value)}
+                        aria-describedby="report-coordinates-hint"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="report-longitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Longitude
+                      </label>
+                      <input
+                        id="report-longitude"
+                        type="number"
+                        inputMode="decimal"
+                        min={-180}
+                        max={180}
+                        step="any"
+                        required
+                        value={longitude}
+                        onChange={(event) => setLongitude(event.target.value)}
+                        aria-describedby="report-coordinates-hint"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="report-address" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      General area
+                    </label>
+                    <input
+                      type="text"
+                      id="report-address"
+                      required
+                      minLength={2}
+                      maxLength={240}
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="e.g., Central Campus Plaza"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <p id="report-map-privacy" className="text-xs text-slate-600 dark:text-slate-400">
+                      Loading the map shares your IP address and the area displayed with OpenStreetMap to fetch map tiles.
+                      You can enter coordinates without loading it.
+                    </p>
+                    <button
+                      type="button"
+                      aria-expanded={showMap}
+                      aria-controls="report-external-map"
+                      aria-describedby="report-map-privacy"
+                      onClick={() => setShowMap((previous) => !previous)}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+                    >
+                      {showMap ? 'Hide external map' : 'Load external map'}
+                    </button>
+                    <div id="report-external-map" hidden={!showMap}>
+                      {showMap && (
+                        <Suspense fallback={<p role="status">Loading map…</p>}>
+                          <LeafletMap
+                            center={pin ?? CAMPUS_CENTER}
+                            zoom={15}
+                            mode="picker"
+                            pickerPosition={pin}
+                            pickerRadiusMeters={radiusMeters}
+                            onPickLocation={pickLocation}
+                            className="h-72 w-full rounded-xl overflow-hidden"
+                          />
+                        </Suspense>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="sm:col-span-2">
-                <label htmlFor="report-address" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Landmark or general area
-                </label>
-                <input
-                  type="text"
-                  id="report-address"
-                  required
-                  minLength={2}
-                  maxLength={240}
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="e.g., Central Campus Plaza"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
-                />
-              </div>
-              <div>
-                <label htmlFor="report-time" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  About when?
-                </label>
-                <input
-                  id="report-time"
-                  type="datetime-local"
-                  required
-                  value={timestamp}
-                  onChange={(e) => setTimestamp(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
-                />
-              </div>
+            <div>
+              <label htmlFor="report-time" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                About when?
+              </label>
+              <input
+                id="report-time"
+                type="datetime-local"
+                required
+                value={timestamp}
+                onChange={(e) => setTimestamp(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
+              />
             </div>
 
             <div>
@@ -823,7 +861,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-1">
               <p lang={reportLang} className="font-semibold text-slate-900 dark:text-white">{title}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                {type.toUpperCase()} · {category} · {brand || 'Unbranded'} · {address.trim() || 'Selected location'} ({radiusMeters} m)
+                {type.toUpperCase()} · {category} · {brand || 'Unbranded'} · {location?.address || 'Choose a location'} ({radiusMeters} m)
               </p>
             </div>
 

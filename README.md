@@ -13,7 +13,7 @@ bun run dev
 
 Open `http://127.0.0.1:3000`. The landing page, gallery, and demo can open without a Gemini key. To file real reports, configure a Firebase project, enable Google sign-in, and give the Express server Firebase Application Default Credentials. For a local development setup, secure ADC or a local Firebase Emulator Suite can provide those credentials. Keep service-account files outside the repository. `firebase-applet-config.json` contains the public browser settings and default project, database, and bucket identifiers. Update it and the database entry in `firebase.json` together when changing projects.
 
-Set `GEMINI_API_KEY` to enable optional text assistance, such as report preview and prevention tips. Matching, ownership verification, and handoffs run independently of Gemini. The server requires a verified Firebase account for AI requests and enforces shared quotas.
+Set `GEMINI_API_KEY` to enable optional recovery guidance and prevention tips. Report submission stays within FOUNDLY. The location picker loads third-party tiles only after a user chooses to open the external map. Matching, ownership verification, and handoffs run independently of Gemini. The server requires a verified Firebase account for AI requests and enforces shared quotas.
 
 ## Verify a change
 
@@ -37,10 +37,10 @@ npm --prefix functions run build
 
 ## Reports and handoffs
 
-- Public listings contain structured item traits, a coarse location, and the event day. Free text, precise location, custody details, and photos live in server-only records and objects. Public listings use Firebase UIDs to connect owner records. Signed-in owners can open their original report details and privately view their photos.
+- Public listings contain structured item traits, a coarse location, and the event day. Free text, precise location, custody details, and photos live in server-only records and objects. Public listings carry the internal Firebase UID used for case routing. Member profile records are visible to their owner and staff. Signed-in owners can open their original report details and privately view their photos.
 - Finder reports require a short private description of a distinctive feature the owner could know. The server checks the claimant's answer against the stored detail. Verification attempts and lockouts persist in Firestore.
 - A saved report is checked against a bounded set of eligible opposite-type reports. Matching uses deterministic scoring and sends notifications to both affected accounts. A durable queue retries interrupted scans while the Express service is running.
-- After verification, the owner can see a short-lived pickup PIN and QR token. The finder enters either credential in person. Firestore commits both confirmations, both case closures, and the completed match atomically on the second confirmation. Only the owner receives the credential through the API.
+- After verification, the owner can see a short-lived pickup PIN and QR token. The finder enters either credential in person. Firestore commits both confirmations, both case closures, and the completed match atomically on the second confirmation. Only the owner receives the credential through the API. An unconfirmed reservation lasts up to 72 hours and either participant can cancel it earlier. A partially confirmed handoff goes to staff review on cancellation or expiry.
 - The moderation console uses a verified account with an `admin: true` Firebase custom claim or a trusted `admins/{uid}` record. Provision that role from a privileged operator environment.
 
 ## Deploy
@@ -55,7 +55,7 @@ bun run start
 
 Use `GET /api/health` for process liveness. Release verification also needs a signed-in staging report and handoff to confirm Auth, database indexes, Storage, and that environment's HTTPS and OAuth configuration. The optional Firebase Hosting SPA needs an explicit `/api/**` route to the Express service before its catch-all HTML rewrite. The `functions/` helpers do not implement that route.
 
-Deploy the checked-in Firestore rules, indexes, and Storage rules to the configured staging project first. Wait for the indexes to become ready before trying the flow. Coordinate the same changes with the production client and API rollout. Set a retention period for private records and original images based on the deployment's policy.
+Deploy the checked-in Firestore rules, indexes, and Storage rules to the configured staging project first. Wait for the indexes to become ready before trying the flow. Coordinate the same changes with the production client and API rollout. The server checks for abandoned uploads on startup and hourly. It scrubs unpublished reservations idle for at least 30 minutes and deletes their original objects. Configure a separate retention policy for committed reports and images. Record results in the [release scorecard](docs/release-scorecard.md).
 
 ### Existing deployments
 

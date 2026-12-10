@@ -124,6 +124,8 @@ export interface VerificationSession {
   createdAt: string;
 }
 
+export type HandoffDisposition = 'return-to-matching' | 'mark-completed';
+
 export interface HandoffRecord {
   id: string;
   matchId: string;
@@ -139,6 +141,8 @@ export interface HandoffRecord {
   confirmedByFinder: boolean;
   status: 'active' | 'completed' | 'cancelled';
   credentialExpiresAt?: string;
+  reservationExpiresAt?: string;
+  reviewRequested?: boolean;
   createdAt: string;
   completedAt?: string;
 }

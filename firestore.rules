@@ -74,8 +74,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if idIsValid(userId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.karma >= 0;
+      allow get: if idIsValid(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerifiedUser() && isOwner(userId) && validProfile(request.resource.data, userId) &&
         request.resource.data.karma == 0 && request.resource.data.badges.size() == 0 &&
         request.resource.data.get('itemsReturned', 0) == 0 && request.resource.data.createdAt == request.time;
@@ -101,7 +101,8 @@ service cloud.firestore {
       // Owner reads precede the version check so owners retain access to legacy reports.
       allow get: if idIsValid(caseId) &&
         (isOwner(resource.data.ownerUid) || isAdmin() || isPublished(resource.data));
-      allow list: if isOwner(resource.data.ownerUid) || isPublished(resource.data);
+      allow list: if isOwner(resource.data.ownerUid) ||
+        (isPublished(resource.data) && request.query.limit != null && request.query.limit <= 60);
     }
 
     match /matches/{matchId} {

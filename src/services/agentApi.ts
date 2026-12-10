@@ -5,6 +5,7 @@ import type {
   CaseMatch,
   CaseType,
   GroundedSource,
+  HandoffDisposition,
   HandoffRecord,
   LanguageCode,
   PreventionTip,
@@ -24,19 +25,6 @@ async function requestJson<T>(url: string, body?: unknown, signal?: AbortSignal)
         signal,
       });
   return readAgentResponse<T>(response);
-}
-
-export interface IntakePreviewResponse {
-  modelUsed: string;
-  preview: {
-    category?: string;
-    colors?: string[];
-    brand?: string;
-    material?: string;
-    hasPersonalDocs?: boolean;
-    aiCaption?: string;
-    translatedDescriptionEN?: string;
-  };
 }
 
 export interface ReportPayload {
@@ -92,10 +80,6 @@ export interface VerifySubmitResponse {
 }
 
 export const agentApi = {
-  previewIntake(payload: { title: string; description: string; language: LanguageCode }) {
-    return requestJson<IntakePreviewResponse>('/api/agent/preview', payload);
-  },
-
   submitCase(payload: ReportPayload) {
     return requestJson<{ case: CaseFile; matches: CaseMatch[] }>('/api/agent/intake', payload);
   },
@@ -120,8 +104,8 @@ export const agentApi = {
     return requestJson<VerifyStartResponse>('/api/agent/verify/start', { matchId }, signal);
   },
 
-  submitVerification(verificationId: string, answers: string[]) {
-    return requestJson<VerifySubmitResponse>('/api/agent/verify/submit', { verificationId, answers });
+  submitVerification(verificationId: string, answers: string[], requestId: string) {
+    return requestJson<VerifySubmitResponse>('/api/agent/verify/submit', { verificationId, answers, requestId });
   },
 
   readHandoff(handoffId: string, signal?: AbortSignal) {
@@ -130,6 +114,18 @@ export const agentApi = {
 
   confirmHandoff(handoffId: string, credential?: string) {
     return requestJson<{ handoff: HandoffRecord }>('/api/agent/handoff/confirm', { handoffId, credential });
+  },
+
+  cancelHandoff(handoffId: string) {
+    return requestJson<{ handoff: HandoffRecord }>('/api/agent/handoff/cancel', { handoffId });
+  },
+
+  getHandoffsForReview() {
+    return requestJson<{ handoffs: HandoffRecord[] }>('/api/admin/handoffs/review');
+  },
+
+  resolveHandoff(handoffId: string, disposition: HandoffDisposition) {
+    return requestJson<{ handoff: HandoffRecord }>('/api/admin/handoffs/resolve', { handoffId, disposition });
   },
 
   archiveCase(caseId: string) {

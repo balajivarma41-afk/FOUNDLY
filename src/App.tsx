@@ -7,7 +7,7 @@ import { t } from './i18n/translations.ts';
 import { agentApi } from './services/agentApi.ts';
 import { readRoute, routePath, type Route } from './services/routes.ts';
 import type {
-  AgentLogStep, AuditLogEntry, CaseFile, LanguageCode, PreventionTip, UserProfile,
+  AgentLogStep, AuditLogEntry, CaseFile, HandoffRecord, LanguageCode, PreventionTip, UserProfile,
 } from './types/foundly.ts';
 
 const ReportWizard = lazy(() => import('./components/ReportWizard.tsx').then((m) => ({ default: m.ReportWizard })));
@@ -43,10 +43,10 @@ export default function App() {
   const [lookup, setLookup] = useState<{ key: string; item?: CaseFile }>();
   const [notebook, setNotebook] = useState<{ key: string; steps: AgentLogStep[] }>();
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [leaderboard, setLeaderboard] = useState<UserProfile[]>([]);
+  const [handoffReviews, setHandoffReviews] = useState<HandoffRecord[]>([]);
   const [preventionTips, setPreventionTips] = useState<PreventionTip[]>([]);
   const main = useRef<HTMLElement>(null);
-  const workspace = useWorkspace(lang);
+  const workspace = useWorkspace();
   const { user, currentUid, authReady, isAdmin, cases, matches, handoffs, notifications, points } = workspace;
   const uid = user?.uid ?? '';
   const caseId = route.view === 'case_detail' ? route.caseId : undefined;
@@ -55,6 +55,15 @@ export default function App() {
   const activeCase = listedCase || (lookup?.key === caseKey ? lookup.item : undefined);
   const path = routePath(route);
   const previousPath = useRef(path);
+
+  useEffect(() => {
+    const title: Record<Route['view'], string> = {
+      landing: 'Campus lost and found', cases: 'My cases', report: 'File a report',
+      case_detail: 'Report details', verify: 'Verify ownership', handoff: 'Safe handoff',
+      browse: 'Public gallery', impact: 'Recovery impact', points: 'Collection points', admin: 'Staff moderation',
+    };
+    document.title = title[route.view] + ' | Foundly';
+  }, [route.view]);
 
   function navigate(next: Route) {
     const nextPath = routePath(next);
@@ -116,18 +125,12 @@ export default function App() {
     void agentApi.getAdminAuditLogs()
       .then(({ auditLogs: records }) => { if (active) setAuditLogs(records); })
       .catch(() => { if (active) setToast('Could not load the audit history.'); });
+    void agentApi.getHandoffsForReview()
+      .then(({ handoffs: records }) => { if (active) setHandoffReviews(records); })
+      .catch(() => { if (active) setToast('Could not load handoffs for staff review.'); });
     return () => { active = false; };
   }, [route.view, isAdmin, uid]);
 
-  useEffect(() => {
-    if (route.view !== 'impact' || !uid) return;
-    let active = true;
-    void import('./services/firestoreSync.ts')
-      .then((firestore) => firestore.loadLeaderboardFromFirestore())
-      .then((items) => { if (active) setLeaderboard(items); })
-      .catch(() => { if (active) setLeaderboard([]); });
-    return () => { active = false; };
-  }, [route.view, uid]);
 
   async function signIn() {
     try {
@@ -146,7 +149,7 @@ export default function App() {
       setLookup(undefined);
       setNotebook(undefined);
       setAuditLogs([]);
-      setLeaderboard([]);
+      setHandoffReviews([]);
       setPreventionTips([]);
       if (path === '/admin') navigate({ view: 'landing' });
       setToast('Signed out.');
@@ -291,7 +294,7 @@ export default function App() {
         return <BrowseGalleryView cases={workspace.publicCases}
           onOpenCase={(id) => navigate({ view: 'case_detail', caseId: id })} />;
       case 'impact':
-        return <ImpactDashboardView cases={workspace.publicCases} leaderboard={uid ? leaderboard : []}
+        return <ImpactDashboardView cases={workspace.publicCases}
           preventionTips={preventionTips} canRequestTips={Boolean(user?.emailVerified)}
           onUpdateTips={(tips) => {
             if (currentUid.current === uid) setPreventionTips(tips);
@@ -299,19 +302,27 @@ export default function App() {
       case 'points':
         return <CollectionPointsView points={points} isAdmin={isAdmin}
           onAddPoint={async (point) => {
-            try {
-              const firestore = await import('./services/firestoreSync.ts');
-              await firestore.saveCollectionPointToFirestore(point);
-              if (currentUid.current !== uid) return;
-              workspace.setPoints((items) => mergeById(items, [point]));
-              setToast('Collection point added.');
-            } catch {
-              if (currentUid.current === uid) setToast('Could not save the collection point.');
-            }
+            const firestore = await import('./services/firestoreSync.ts');
+            await firestore.saveCollectionPointToFirestore(point);
+            if (currentUid.current !== uid) return;
+            workspace.setPoints((items) => mergeById(items, [point]));
+            setToast('Collection point added.');
           }} />;
       case 'admin':
         return <AdminPanelView isAdmin={isAdmin} isSignedIn={Boolean(user)}
           cases={workspace.publicCases} auditLogs={isAdmin ? auditLogs : []}
+          handoffReviews={isAdmin ? handoffReviews : []}
+          onRefreshHandoffs={async () => {
+            const { handoffs: records } = await agentApi.getHandoffsForReview();
+            if (currentUid.current === uid) setHandoffReviews(records);
+          }}
+          onResolveHandoff={async (id, disposition) => {
+            await agentApi.resolveHandoff(id, disposition);
+            if (currentUid.current === uid) {
+              setHandoffReviews((items) => items.filter((item) => item.id !== id));
+              setToast('Staff resolution saved.');
+            }
+          }}
           onSignIn={() => void signIn()} onReturnHome={() => navigate({ view: 'landing' })}
           onArchiveCase={async (id) => {
             try {
