@@ -12,6 +12,7 @@ import {
 const dist = haversineDistanceMeters(37.7955, -122.3937, 37.7793, -122.4193);
 assert.ok(dist > 2500 && dist < 3100, `Expected ~2850m, got ${dist}m`);
 assert.equal(haversineDistanceMeters(37.77, -122.41, 37.77, -122.41), 0);
+assert.equal(haversineDistanceMeters(0.08, 0, -0.08, 180), 20_015_087);
 
 // 2. Cosine similarity check
 assert.equal(cosineSimilarityScore([1, 0, 0], [1, 0, 0]), 100);

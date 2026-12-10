@@ -18,7 +18,6 @@ import type { CaseFile } from '../types/foundly.ts';
 interface ItemVisualProps {
   item: Pick<CaseFile, 'title' | 'category' | 'colors' | 'imageUrls' | 'sensitiveFlag' | 'sensitiveReason'>;
   className?: string;
-  revealSensitive?: boolean;
 }
 
 function getCategoryIcon(category: string) {
@@ -38,27 +37,16 @@ function getCategoryIcon(category: string) {
 export const ItemVisual: React.FC<ItemVisualProps> = ({
   item,
   className = 'h-48 w-full',
-  revealSensitive = false,
 }) => {
   const [imgError, setImgError] = useState(false);
   const Icon = getCategoryIcon(item.category);
   const primaryImg = item.imageUrls?.[0];
-  const shouldMask = item.sensitiveFlag && !revealSensitive;
 
-  if (shouldMask) {
+  if (item.sensitiveFlag) {
     return (
       <div
         className={`relative overflow-hidden bg-slate-900 dark:bg-[#0D1428] flex flex-col items-center justify-center p-5 text-center border-b border-slate-200/10 ${className}`}
       >
-        {primaryImg && !imgError && (
-          <img
-            src={primaryImg}
-            alt="Masked sensitive item"
-            referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
-            className="absolute inset-0 w-full h-full object-cover blur-2xl opacity-30 scale-110 pointer-events-none"
-          />
-        )}
         <div className="relative z-10 flex flex-col items-center gap-2 max-w-[240px]">
           <div className="w-11 h-11 rounded-full bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
             <ShieldAlert className="w-5 h-5" />
@@ -68,7 +56,7 @@ export const ItemVisual: React.FC<ItemVisualProps> = ({
             Privacy Guard Active
           </p>
           <p className="text-[11px] leading-snug text-slate-300">
-            {item.sensitiveReason || 'Sensitive ID, bank card, or face hidden from public view.'}
+            {item.sensitiveReason || 'Photos are withheld from this case.'}
           </p>
         </div>
       </div>

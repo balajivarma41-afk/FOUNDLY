@@ -8,9 +8,10 @@
     "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "lint": "tsc --noEmit",
-    "test": "tsx src/utils/scoring.test.ts"
+    "lint:rules": "eslint firestore.rules",
+    "test": "tsx --test src/utils/scoring.test.ts src/components/ItemVisual.test.ts src/services/agentApiResponse.test.ts src/services/handoffConfirmation.test.ts server/verificationAttempts.test.ts functions/json.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

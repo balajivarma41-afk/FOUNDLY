@@ -48,6 +48,8 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
 
   const loadQuestions = async () => {
     setLoading(true);
+    setVerificationId('');
+    setQuestions([]);
     setError(null);
     setResult(null);
     setCurrentIdx(0);
@@ -78,13 +80,13 @@ export const VerificationView: React.FC<VerificationViewProps> = ({
 
   const submitAnswerAndAdvance = async (answerVal: string) => {
     const cleaned = answerVal.trim();
-    if (!cleaned) return;
+    if (!cleaned || submitting) return;
 
     const updatedAnswers = [...answers, cleaned];
-    setAnswers(updatedAnswers);
-    setCurrentText('');
 
     if (currentIdx + 1 < questions.length) {
+      setAnswers(updatedAnswers);
+      setCurrentText('');
       setCurrentIdx((i) => i + 1);
       return;
     }

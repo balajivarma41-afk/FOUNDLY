@@ -5,6 +5,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -14,6 +15,7 @@ import {
 import { ref, uploadString, getDownloadURL } from 'firebase/storage';
 import type { User } from 'firebase/auth';
 import { db, storage, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { planHandoffConfirmation } from './handoffConfirmation.ts';
 import type {
   AgentLogStep,
   AppNotification,
@@ -145,9 +147,9 @@ export async function saveCaseToFirestore(caseItem: CaseFile): Promise<void> {
       colors: (caseItem.colors || []).slice(0, 6),
       brand: (caseItem.brand || '').slice(0, 80),
       material: (caseItem.material || '').slice(0, 80),
-      imageUrls: (caseItem.imageUrls || [])
-        .filter((u) => !u.startsWith('data:'))
-        .slice(0, 4),
+      imageUrls: caseItem.sensitiveFlag
+        ? []
+        : (caseItem.imageUrls || []).filter((u) => !u.startsWith('data:')).slice(0, 4),
       sensitiveFlag: Boolean(caseItem.sensitiveFlag),
       publicAttributes: caseItem.publicAttributes || {},
       location: {
@@ -291,18 +293,40 @@ export async function saveHandoffToFirestore(handoff: HandoffRecord): Promise<vo
 
 export async function updateHandoffConfirmationInFirestore(
   handoff: HandoffRecord,
-  side: 'owner' | 'finder',
-  completesHandoff: boolean
-): Promise<void> {
+  side: 'owner' | 'finder'
+): Promise<HandoffRecord> {
   const path = `handoffs/${handoff.id}`;
+  const handoffRef = doc(db, 'handoffs', handoff.id);
   try {
-    const payload: Record<string, unknown> =
-      side === 'owner' ? { confirmedByOwner: true } : { confirmedByFinder: true };
-    payload.status = completesHandoff ? 'completed' : 'active';
-    if (completesHandoff) {
-      payload.completedAt = serverTimestamp();
-    }
-    await updateDoc(doc(db, 'handoffs', handoff.id), payload);
+    return await runTransaction(db, async (tx) => {
+      const snapshot = await tx.get(handoffRef);
+      if (!snapshot.exists()) throw new Error('Handoff record is not available.');
+
+      const saved = snapshot.data();
+      const current: HandoffRecord = {
+        ...handoff,
+        status: saved.status || 'active',
+        confirmedByOwner: saved.confirmedByOwner === true,
+        confirmedByFinder: saved.confirmedByFinder === true,
+        completedAt: saved.completedAt ? toIsoString(saved.completedAt) : undefined,
+      };
+      const confirmation = planHandoffConfirmation(current, side);
+      if (!confirmation) return current;
+
+      const { flag, status } = confirmation;
+      const completed = status === 'completed';
+      tx.update(handoffRef, {
+        [flag]: true,
+        status,
+        ...(completed ? { completedAt: serverTimestamp() } : {}),
+      });
+      return {
+        ...current,
+        [flag]: true,
+        status,
+        completedAt: completed ? new Date().toISOString() : undefined,
+      };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

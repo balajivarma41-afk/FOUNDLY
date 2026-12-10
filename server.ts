@@ -6,7 +6,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { z } from 'zod';
+import { parseJsonObject } from './functions/json.ts';
 import {
   DETECTIVE_SYSTEM_PROMPT,
   GRADING_SCHEMA,
@@ -26,6 +26,26 @@ import {
   cosineSimilarityScore,
   haversineDistanceMeters,
 } from './src/utils/scoring.ts';
+import {
+  chatSchema,
+  intakeSchema,
+  matchRequestSchema,
+  preventionTipsSchema,
+  previewSchema,
+  searchGroundingSchema,
+  semanticSearchSchema,
+  translateSchema,
+  verificationGradeSchema,
+  verificationQuestionsSchema,
+  verifyStartSchema,
+  verifySubmitSchema,
+  type StoredVerificationQuestion,
+} from './server/schemas.ts';
+import {
+  getActiveVerificationLock,
+  MAX_VERIFICATION_ATTEMPTS,
+  recordVerificationAttempt,
+} from './server/verificationAttempts.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_EMAIL = (process.env.FOUNDLY_ADMIN_EMAIL || 'balajivarma41@gmail.com').toLowerCase();
@@ -34,7 +54,7 @@ const ADMIN_EMAIL = (process.env.FOUNDLY_ADMIN_EMAIL || 'balajivarma41@gmail.com
 let FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || '';
 try {
   const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
+  if (!FIREBASE_PROJECT_ID && fs.existsSync(cfgPath)) {
     const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
     if (parsedCfg.projectId) {
       FIREBASE_PROJECT_ID = String(parsedCfg.projectId);
@@ -212,14 +232,7 @@ interface StoredVerification {
   matchId: string;
   foundCaseId: string;
   claimantUid: string;
-  questions: Array<{
-    id: string;
-    q: string;
-    type: 'mcq' | 'text' | 'trap_check' | 'open_detail';
-    options?: string[];
-    expectedAnswer: string;
-    isTrap: boolean;
-  }>;
+  questions: StoredVerificationQuestion[];
   attempts: number;
   lockedUntil?: number;
   createdAt: string;
@@ -238,6 +251,7 @@ interface ServerAuditRecord {
 
 const secretVault = new Map<string, VaultRecord>();
 const verificationStore = new Map<string, StoredVerification>();
+const activeVerifications = new Set<string>();
 const serverAuditLogs: ServerAuditRecord[] = [];
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
@@ -354,21 +368,6 @@ function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): boole
   return true;
 }
 
-function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    // Strip markdown code fences if a model accidentally wraps JSON
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-    try {
-      return JSON.parse(cleaned) as T;
-    } catch {
-      return fallback;
-    }
-  }
-}
-
 /**
  * Timeout + exponential backoff retry wrapper for Gemini API resilience.
  */
@@ -442,121 +441,6 @@ async function generateTextEmbedding(text: string): Promise<number[]> {
     return [];
   }
 }
-
-// --- Zod Validation Schemas ---
-const previewSchema = z.object({
-  title: z.string().max(160).optional().default(''),
-  description: z.string().max(2000).optional().default(''),
-  language: z.enum(['en', 'hi', 'te']).optional().default('en'),
-  imageDataUrl: z.string().max(4_000_000).optional(),
-});
-
-const intakeSchema = z.object({
-  caseId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
-  type: z.enum(['lost', 'found']),
-  title: z.string().min(2).max(140),
-  description: z.string().min(3).max(2000),
-  language: z.enum(['en', 'hi', 'te']).default('en'),
-  imageDataUrl: z.string().max(4_000_000).optional(),
-  privateClues: z.array(z.string().max(240)).max(8).optional(),
-});
-
-const matchRequestSchema = z.object({
-  sourceCase: z.object({
-    id: z.string(),
-    type: z.enum(['lost', 'found']),
-    title: z.string(),
-    description: z.string(),
-    translatedDescriptionEN: z.string().optional(),
-    category: z.string(),
-    colors: z.array(z.string()).default([]),
-    brand: z.string().default(''),
-    timestamp: z.string(),
-    location: z.object({
-      lat: z.number(),
-      lng: z.number(),
-      address: z.string(),
-      radiusMeters: z.number(),
-    }),
-  }),
-  candidates: z
-    .array(
-      z.object({
-        id: z.string(),
-        type: z.enum(['lost', 'found']),
-        ownerUid: z.string(),
-        title: z.string(),
-        description: z.string(),
-        translatedDescriptionEN: z.string().optional(),
-        category: z.string(),
-        colors: z.array(z.string()).default([]),
-        brand: z.string().default(''),
-        timestamp: z.string(),
-        location: z.object({
-          lat: z.number(),
-          lng: z.number(),
-          address: z.string(),
-          radiusMeters: z.number(),
-        }),
-      })
-    )
-    .max(12),
-});
-
-// NOTE: verifyStartSchema deliberately NEVER accepts secrets from the client!
-const verifyStartSchema = z.object({
-  matchId: z.string().min(1).max(128),
-  foundCaseId: z.string().min(1).max(128),
-  foundTitle: z.string().min(1).max(160),
-  foundPublicSummary: z.string().max(1500),
-  lostReportDescription: z.string().max(2000),
-});
-
-const verifySubmitSchema = z.object({
-  verificationId: z.string().min(1).max(128),
-  answers: z.array(z.string().max(500)).min(1).max(6),
-});
-
-const chatSchema = z.object({
-  mode: z.enum(['mediator', 'detective']).default('detective'),
-  context: z.string().max(2500).optional().default(''),
-  history: z
-    .array(
-      z.object({
-        role: z.enum(['user', 'model']),
-        text: z.string().max(2000),
-      })
-    )
-    .max(20)
-    .default([]),
-  message: z.string().min(1).max(1500),
-});
-
-const translateSchema = z.object({
-  text: z.string().min(1).max(2000),
-  targetLanguage: z.enum(['en', 'hi', 'te']),
-});
-
-const searchGroundingSchema = z.object({
-  query: z.string().min(2).max(500),
-  cityOrCampus: z.string().max(160).optional().default('Campus & Downtown Transit Corridor'),
-});
-
-const semanticSearchSchema = z.object({
-  query: z.string().min(2).max(400),
-  cases: z
-    .array(
-      z.object({
-        id: z.string(),
-        text: z.string().max(1200),
-      })
-    )
-    .max(60),
-});
-
-const preventionTipsSchema = z.object({
-  statsSummary: z.string().min(5).max(3000),
-});
 
 async function startServer() {
   const app = express();
@@ -635,7 +519,7 @@ Description (${language}): ${description}`,
 
       res.json({
         modelUsed: 'gemini-3.5-flash-lite',
-        preview: safeJsonParse<Record<string, unknown>>(response.text, {}),
+        preview: parseJsonObject<Record<string, unknown>>(response.text, {}),
       });
     } catch (err) {
       const { status, message } = getApiErrorStatus(err);
@@ -674,7 +558,7 @@ Extract PUBLIC attributes safe for listing and SECRET attributes (scratches, sti
         })
       );
 
-      const extracted = safeJsonParse<Record<string, any>>(response.text, {});
+      const extracted = parseJsonObject<Record<string, any>>(response.text, {});
       const combinedSecrets: string[] = [
         ...(Array.isArray(extracted.secretAttributes) ? extracted.secretAttributes : []),
         ...(privateClues ?? []),
@@ -824,7 +708,7 @@ FOUND: ${item.found.title} | Category: ${item.found.category} | Colors: ${item.f
             },
           })
         );
-        const visualData = safeJsonParse<Record<string, any>>(visualResp.text, {});
+        const visualData = parseJsonObject<Record<string, any>>(visualResp.text, {});
         const visualScore = Number(visualData.visualScore ?? 65);
 
         let plausibilityData: {
@@ -857,7 +741,7 @@ Visual notes: ${visualData.summary || ''}`,
               }),
             { timeoutMs: 30_000, maxAttempts: 2 }
           );
-          plausibilityData = safeJsonParse(plausResp.text, {});
+          plausibilityData = parseJsonObject(plausResp.text, {});
         } catch (carbonErr) {
           console.warn('gemini-4-carbon unavailable, falling back to gemini-4-hydrogen:', carbonErr);
           thinkingModelUsed = 'gemini-4-hydrogen (ThinkingLevel.HIGH)';
@@ -876,7 +760,7 @@ Distance: ${item.distanceMeters}m. Visual: ${visualScore}, Semantic: ${item.sema
               },
             })
           );
-          plausibilityData = safeJsonParse(fallbackResp.text, {});
+          plausibilityData = parseJsonObject(fallbackResp.text, {});
         }
 
         const scores = computeOverallMatchScore({
@@ -936,19 +820,26 @@ Distance: ${item.distanceMeters}m. Visual: ${visualScore}, Semantic: ${item.sema
       res.status(400).json({ error: 'Invalid verification start payload.' });
       return;
     }
-    try {
-      const claimantUid = req.auth!.uid;
-      const { matchId, foundCaseId, foundTitle, foundPublicSummary, lostReportDescription } =
-        parsed.data;
+    const claimantUid = req.auth!.uid;
+    const { matchId, foundCaseId, foundTitle, foundPublicSummary, lostReportDescription } =
+      parsed.data;
+    const operation = JSON.stringify([claimantUid, matchId]);
+    if (activeVerifications.has(operation)) {
+      res.status(409).json({ error: 'Verification is already in progress. Please retry shortly.' });
+      return;
+    }
+    activeVerifications.add(operation);
 
+    try {
       // Fraud Shield lockout check bound strictly to authenticated Firebase UID
       const existingSession = Array.from(verificationStore.values()).find(
         (v) => v.matchId === matchId && v.claimantUid === claimantUid
       );
-      if (existingSession?.lockedUntil && existingSession.lockedUntil > Date.now()) {
+      const lockedUntil = existingSession && getActiveVerificationLock(existingSession);
+      if (lockedUntil) {
         res.status(429).json({
           error: 'Too many failed verification attempts. Locked for 24 hours by Fraud Shield.',
-          lockedUntil: new Date(existingSession.lockedUntil).toISOString(),
+          lockedUntil,
         });
         return;
       }
@@ -988,7 +879,7 @@ Requirements:
             },
           })
         );
-        rawJson = safeJsonParse(response.text, {});
+        rawJson = parseJsonObject(response.text, {});
       } catch (neonErr) {
         console.warn('gemini-4-neon unavailable, falling back to gemini-4-hydrogen:', neonErr);
         modelUsed = 'gemini-4-hydrogen';
@@ -1003,14 +894,17 @@ Requirements:
             },
           })
         );
-        rawJson = safeJsonParse(fallbackResp.text, {});
+        rawJson = parseJsonObject(fallbackResp.text, {});
       }
 
-      const fullQuestions = (rawJson.questions || []).slice(0, 5);
-      if (fullQuestions.length === 0) {
+      const questionOutput = verificationQuestionsSchema.safeParse(
+        Array.isArray(rawJson.questions) ? rawJson.questions.slice(0, 5) : []
+      );
+      if (!questionOutput.success) {
         res.status(503).json({ error: 'Unable to generate verification questions right now. Please retry.' });
         return;
       }
+      const fullQuestions = questionOutput.data;
 
       const verificationId = existingSession?.id ?? `ver_${crypto.randomBytes(6).toString('hex')}`;
 
@@ -1029,7 +923,7 @@ Requirements:
         verificationId,
         modelUsed,
         attemptsUsed: existingSession?.attempts ?? 0,
-        maxAttempts: 3,
+        maxAttempts: MAX_VERIFICATION_ATTEMPTS,
         questions: fullQuestions.map((item) => ({
           id: item.id,
           q: item.q,
@@ -1040,6 +934,8 @@ Requirements:
     } catch (err) {
       const { status, message } = getApiErrorStatus(err);
       res.status(status).json({ error: message });
+    } finally {
+      activeVerifications.delete(operation);
     }
   });
 
@@ -1050,23 +946,34 @@ Requirements:
       res.status(400).json({ error: 'Invalid verification submission.' });
       return;
     }
+    const claimantUid = req.auth!.uid;
+    const { verificationId, answers } = parsed.data;
+    const session = verificationStore.get(verificationId);
+    if (!session || session.claimantUid !== claimantUid) {
+      res.status(404).json({ error: 'Verification session not found.' });
+      return;
+    }
+    const operation = JSON.stringify([claimantUid, session.matchId]);
+    if (activeVerifications.has(operation)) {
+      res.status(409).json({ error: 'Verification is already in progress. Please retry shortly.' });
+      return;
+    }
+    activeVerifications.add(operation);
+
     try {
-      const claimantUid = req.auth!.uid;
-      const { verificationId, answers } = parsed.data;
-      const session = verificationStore.get(verificationId);
-      if (!session || session.claimantUid !== claimantUid) {
-        res.status(404).json({ error: 'Verification session not found.' });
-        return;
-      }
-      if (session.lockedUntil && session.lockedUntil > Date.now()) {
+      const currentLock = getActiveVerificationLock(session);
+      if (currentLock) {
         res.status(429).json({
           error: 'Verification locked for 24 hours due to repeated failed attempts.',
-          lockedUntil: new Date(session.lockedUntil).toISOString(),
+          lockedUntil: currentLock,
         });
         return;
       }
 
-      session.attempts += 1;
+      if (answers.length !== session.questions.length) {
+        res.status(400).json({ error: 'Answer every verification question before submitting.' });
+        return;
+      }
 
       const gradingPrompt = `Grade the claimant's answers semantically against the ground truth.
 Do NOT require exact string match — accept equivalent meaning, synonyms, or partial recall.
@@ -1082,13 +989,7 @@ Questions and ground truth: ${JSON.stringify(
       )}
 Claimant answers: ${JSON.stringify(answers)}`;
 
-      let graded: {
-        perQuestionScore?: number[];
-        overallScore?: number;
-        suspicionScore?: number;
-        reasoning?: string;
-        claimantMessage?: string;
-      } = {};
+      let rawGrade: object;
       let modelUsed = 'gemini-4-neon';
 
       try {
@@ -1103,7 +1004,7 @@ Claimant answers: ${JSON.stringify(answers)}`;
             },
           })
         );
-        graded = safeJsonParse(resp.text, {});
+        rawGrade = parseJsonObject(resp.text, {});
       } catch (neonErr) {
         console.warn('gemini-4-neon unavailable for grading, falling back to gemini-4-hydrogen:', neonErr);
         modelUsed = 'gemini-4-hydrogen';
@@ -1118,21 +1019,21 @@ Claimant answers: ${JSON.stringify(answers)}`;
             },
           })
         );
-        graded = safeJsonParse(fallbackResp.text, {});
+        rawGrade = parseJsonObject(fallbackResp.text, {});
       }
 
-      const overallScore = Math.max(0, Math.min(100, Math.round(Number(graded.overallScore ?? 0))));
-      const suspicionScore = Math.max(0, Math.min(100, Math.round(Number(graded.suspicionScore ?? 25))));
+      const grade = verificationGradeSchema.safeParse(rawGrade);
+      if (!grade.success) {
+        res.status(502).json({ error: 'The AI service returned an incomplete grade. Please retry.' });
+        return;
+      }
+      const graded = grade.data;
+      const overallScore = Math.max(0, Math.min(100, Math.round(graded.overallScore)));
+      const suspicionScore = Math.max(0, Math.min(100, Math.round(graded.suspicionScore)));
       const passed = overallScore >= 75 && suspicionScore < 40;
 
-      let result: 'passed' | 'failed' | 'locked' = passed ? 'passed' : 'failed';
-      let lockedUntil: string | undefined;
-
-      if (!passed && session.attempts >= 3) {
-        result = 'locked';
-        session.lockedUntil = Date.now() + 24 * 60 * 60 * 1000;
-        lockedUntil = new Date(session.lockedUntil).toISOString();
-      }
+      const lockedUntil = recordVerificationAttempt(session, passed);
+      const result = lockedUntil ? 'locked' : passed ? 'passed' : 'failed';
 
       // Record full internal audit reasoning STRICTLY server-side (never returned to claimant!)
       const vaultSecrets = [
@@ -1146,7 +1047,7 @@ Claimant answers: ${JSON.stringify(answers)}`;
           actorLabel: req.auth!.email || claimantUid,
           eventType: result === 'locked' ? 'FRAUD_LOCKOUT_24H' : 'VERIFICATION_FAILED',
           severity: result === 'locked' || suspicionScore >= 60 ? 'high' : 'medium',
-          detail: `Match ${session.matchId}: score ${overallScore}/100, suspicion ${suspicionScore}/100, attempt ${session.attempts}/3.`,
+          detail: `Match ${session.matchId}: score ${overallScore}/100, suspicion ${suspicionScore}/100, attempt ${session.attempts}/${MAX_VERIFICATION_ATTEMPTS}.`,
           caseId: session.foundCaseId,
         });
       }
@@ -1173,9 +1074,9 @@ Claimant answers: ${JSON.stringify(answers)}`;
         result,
         overallScore,
         suspicionScore,
-        perQuestionScore: Array.isArray(graded.perQuestionScore) ? graded.perQuestionScore : [],
+        perQuestionScore: graded.perQuestionScore ?? [],
         attempts: session.attempts,
-        maxAttempts: 3,
+        maxAttempts: MAX_VERIFICATION_ATTEMPTS,
         lockedUntil,
         feedback: safeFeedback,
         handoffCredentials,
@@ -1183,6 +1084,8 @@ Claimant answers: ${JSON.stringify(answers)}`;
     } catch (err) {
       const { status, message } = getApiErrorStatus(err);
       res.status(status).json({ error: message });
+    } finally {
+      activeVerifications.delete(operation);
     }
   });
 
@@ -1343,7 +1246,7 @@ Claimant answers: ${JSON.stringify(answers)}`;
           },
         })
       );
-      const data = safeJsonParse<{ tips?: unknown[] }>(response.text, { tips: [] });
+      const data = parseJsonObject<{ tips?: unknown[] }>(response.text, { tips: [] });
       res.json({
         tips: Array.isArray(data.tips) ? data.tips : [],
         modelUsed: 'gemini-4-hydrogen',
@@ -1352,6 +1255,10 @@ Claimant answers: ${JSON.stringify(answers)}`;
       const { status, message } = getApiErrorStatus(err);
       res.status(status).json({ error: message });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   const httpServer = http.createServer(app);

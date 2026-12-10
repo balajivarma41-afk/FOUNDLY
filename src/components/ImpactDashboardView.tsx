@@ -37,9 +37,9 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
     const activeWatch = cases.filter(
       (c) => c.type === 'lost' && c.status !== 'closed' && c.status !== 'expired'
     ).length;
-    const privacyMasked = cases.filter((c) => c.sensitiveFlag).length;
+    const privacyFlagged = cases.filter((c) => c.sensitiveFlag).length;
     const recoveryRate = total > 0 ? `${Math.round((closed / total) * 100)}%` : '—';
-    return { total, closed, activeWatch, privacyMasked, recoveryRate };
+    return { total, closed, activeWatch, privacyFlagged, recoveryRate };
   }, [cases]);
 
   const categoryData = useMemo(() => {
@@ -155,8 +155,8 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
           },
           {
             label: 'Privacy Guard Protections',
-            value: String(stats.privacyMasked),
-            sub: 'Sensitive photos masked automatically',
+            value: String(stats.privacyFlagged),
+            sub: 'Cases flagged by Privacy Guard',
           },
         ].map((kpi) => (
           <div

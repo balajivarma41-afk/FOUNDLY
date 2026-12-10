@@ -1,6 +1,6 @@
 /**
  * Foundly Firestore Security Rules Verification Suite (Dirty Dozen TDD Spec)
- * Run with Firebase Emulator Suite: npx firebase emulators:exec "tsx firestore.rules.test.ts"
+ * This script checks the fixture count only. The cases are an inventory for future emulator tests.
  */
 import assert from 'node:assert/strict';
 

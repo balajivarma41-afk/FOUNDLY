@@ -76,7 +76,10 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const [lng, setLng] = useState(-122.2585);
   const [address, setAddress] = useState('Central Campus Plaza');
   const [radiusMeters, setRadiusMeters] = useState(350);
-  const [timestamp, setTimestamp] = useState(() => new Date().toISOString().slice(0, 16));
+  const [timestamp, setTimestamp] = useState(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  });
   const [holdingLocation, setHoldingLocation] = useState('with finder');
 
   const [isListening, setIsListening] = useState(false);
@@ -165,7 +168,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
       if (p.brand) setBrand(p.brand);
       if (p.colors?.length) setColorsText(p.colors.join(', '));
       if (p.material) setMaterial(p.material);
-      if (typeof p.hasPersonalDocs === 'boolean') setSensitiveFlag(p.hasPersonalDocs);
+      if (p.hasPersonalDocs) setSensitiveFlag(true);
       if (p.aiCaption) {
         setAiCaption(p.aiCaption);
         if (!title.trim()) setTitle(p.aiCaption.slice(0, 72));
@@ -180,8 +183,15 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
 
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (step !== 3 || isSubmitting) return;
     if (title.trim().length < 2 || description.trim().length < 4) {
       setError('Please provide a clear title and description (at least 4 characters).');
+      return;
+    }
+    const itemDate = new Date(timestamp);
+    if (Number.isNaN(itemDate.getTime())) {
+      setError('Enter a valid date and time for the item.');
+      setStep(2);
       return;
     }
     setError(null);
@@ -245,11 +255,12 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         intakeSummary.modelUsed = 'Local fallback (Gemini unavailable)';
       }
 
-      // Upload compressed photos to Firebase Storage so images persist cleanly across reloads
       const uploadedUrls: string[] = [];
-      for (let idx = 0; idx < images.length; idx++) {
-        const cloudUrl = await uploadCaseImageToStorage(currentUserUid, caseId, images[idx], idx);
-        uploadedUrls.push(cloudUrl || images[idx]);
+      if (!finalSensitive) {
+        for (let idx = 0; idx < images.length; idx++) {
+          const cloudUrl = await uploadCaseImageToStorage(currentUserUid, caseId, images[idx], idx);
+          uploadedUrls.push(cloudUrl || images[idx]);
+        }
       }
 
       const newCase: CaseFile = {
@@ -270,7 +281,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         imageUrls: uploadedUrls,
         sensitiveFlag: finalSensitive,
         sensitiveReason: finalSensitive
-          ? 'Privacy Guard detected sensitive personal document or card traits — image masked publicly.'
+          ? 'Privacy Guard withheld photos from this public case.'
           : undefined,
         publicAttributes: {
           shape: 'Standard',
@@ -286,7 +297,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         },
         holdingLocation: type === 'found' ? holdingLocation : undefined,
         language: reportLang,
-        timestamp: new Date(timestamp).toISOString(),
+        timestamp: itemDate.toISOString(),
         createdAt: new Date().toISOString(),
         searchKeywords: keywords,
       };
@@ -294,6 +305,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
       await onSubmitComplete(newCase, intakeSummary);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open case file.');
+    } finally {
       setIsSubmitting(false);
     }
   };
@@ -312,7 +324,8 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          disabled={isSubmitting}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
         >
           Cancel
         </button>
@@ -365,7 +378,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
       </div>
 
       {error && (
-        <div className="mt-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
+        <div role="alert" className="mt-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
           {error}
         </div>
       )}
@@ -380,7 +393,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                   Photos (up to 4 · auto-compressed)
                 </label>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  Privacy Guard auto-masks faces &amp; IDs
+                  Privacy Guard withholds flagged photos
                 </span>
               </div>
               <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -685,7 +698,14 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setStep(3)}
+                onClick={() => {
+                  if (Number.isNaN(new Date(timestamp).getTime())) {
+                    setError('Enter a valid date and time for the item.');
+                    return;
+                  }
+                  setError(null);
+                  setStep(3);
+                }}
                 className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
               >
                 Next: Secret Vault &amp; Submit
@@ -719,16 +739,17 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
               <input
                 type="checkbox"
                 checked={sensitiveFlag}
+                disabled={isSubmitting}
                 onChange={(e) => setSensitiveFlag(e.target.checked)}
                 className="mt-1 accent-amber-500"
               />
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 <strong className="inline-flex items-center gap-1 text-slate-900 dark:text-white">
                   <ShieldAlert className="w-4 h-4 text-amber-500" />
-                  Mask photo with Privacy Guard
+                  Withhold photos from the public case
                 </strong>
                 <span className="block text-xs text-slate-500 dark:text-slate-400">
-                  Enable if this item contains an ID card, passport, face, or financial card. Gemini Vision also auto-flags these on submit.
+                  Enable if any photo shows an ID card, passport, face, or financial card. Gemini Vision can also flag the first photo on submit.
                 </span>
               </span>
             </label>
@@ -744,7 +765,8 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                disabled={isSubmitting}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 disabled:opacity-60 cursor-pointer"
               >
                 Back
               </button>

@@ -8,37 +8,21 @@ import type {
   VerificationQuestion,
 } from '../types/foundly.ts';
 import { getAuthHeaders } from '../lib/firebase.ts';
+import { readAgentResponse } from './agentApiResponse.ts';
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+async function requestJson<T>(url: string, body?: unknown): Promise<T> {
   const authHeaders = await getAuthHeaders();
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || `Request failed (${response.status})`);
-  }
-  return data as T;
-}
-
-async function getJson<T>(url: string): Promise<T> {
-  const authHeaders = await getAuthHeaders();
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      ...authHeaders,
-    },
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || `Request failed (${response.status})`);
-  }
-  return data as T;
+  const response = await fetch(
+    url,
+    body === undefined
+      ? { headers: authHeaders }
+      : {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+  );
+  return readAgentResponse<T>(response);
 }
 
 export interface IntakePreviewResponse {
@@ -129,7 +113,7 @@ export const agentApi = {
     language: LanguageCode;
     imageDataUrl?: string;
   }) {
-    return postJson<IntakePreviewResponse>('/api/agent/preview', payload);
+    return requestJson<IntakePreviewResponse>('/api/agent/preview', payload);
   },
 
   runIntake(payload: {
@@ -141,11 +125,11 @@ export const agentApi = {
     imageDataUrl?: string;
     privateClues?: string[];
   }) {
-    return postJson<IntakeResponse>('/api/agent/intake', payload);
+    return requestJson<IntakeResponse>('/api/agent/intake', payload);
   },
 
   findMatches(sourceCase: CaseFile, candidates: CaseFile[]) {
-    return postJson<MatchEngineResult>('/api/agent/match', {
+    return requestJson<MatchEngineResult>('/api/agent/match', {
       sourceCase: {
         id: sourceCase.id,
         type: sourceCase.type,
@@ -181,15 +165,15 @@ export const agentApi = {
     foundPublicSummary: string;
     lostReportDescription: string;
   }) {
-    return postJson<VerifyStartResponse>('/api/agent/verify/start', payload);
+    return requestJson<VerifyStartResponse>('/api/agent/verify/start', payload);
   },
 
   submitVerification(payload: { verificationId: string; answers: string[] }) {
-    return postJson<VerifySubmitResponse>('/api/agent/verify/submit', payload);
+    return requestJson<VerifySubmitResponse>('/api/agent/verify/submit', payload);
   },
 
   getAdminAuditLogs() {
-    return getJson<{ auditLogs: AuditLogEntry[] }>('/api/admin/audit-logs');
+    return requestJson<{ auditLogs: AuditLogEntry[] }>('/api/admin/audit-logs');
   },
 
   chat(payload: {
@@ -198,29 +182,29 @@ export const agentApi = {
     history: Array<{ role: 'user' | 'model'; text: string }>;
     message: string;
   }) {
-    return postJson<{ reply: string; modelUsed: string }>('/api/agent/chat', payload);
+    return requestJson<{ reply: string; modelUsed: string }>('/api/agent/chat', payload);
   },
 
   searchGrounding(payload: { query: string; cityOrCampus?: string }) {
-    return postJson<{ answer: string; sources: GroundedSource[]; modelUsed: string }>(
+    return requestJson<{ answer: string; sources: GroundedSource[]; modelUsed: string }>(
       '/api/agent/search-grounding',
       payload
     );
   },
 
   translate(payload: { text: string; targetLanguage: LanguageCode }) {
-    return postJson<{ translatedText: string; modelUsed: string }>('/api/agent/translate', payload);
+    return requestJson<{ translatedText: string; modelUsed: string }>('/api/agent/translate', payload);
   },
 
   semanticSearch(payload: { query: string; cases: Array<{ id: string; text: string }> }) {
-    return postJson<{ ranked: Array<{ id: string; score: number }>; modelUsed: string }>(
+    return requestJson<{ ranked: Array<{ id: string; score: number }>; modelUsed: string }>(
       '/api/agent/semantic-search',
       payload
     );
   },
 
   generatePreventionTips(statsSummary: string) {
-    return postJson<{ tips: PreventionTip[]; modelUsed: string }>('/api/agent/prevention-tips', {
+    return requestJson<{ tips: PreventionTip[]; modelUsed: string }>('/api/agent/prevention-tips', {
       statsSummary,
     });
   },

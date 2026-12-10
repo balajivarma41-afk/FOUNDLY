@@ -5,6 +5,7 @@
  *   -> runCloudAnswerGrader -> runCloudPreventionTips
  */
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { parseJsonObject } from './json.js';
 import {
   DETECTIVE_SYSTEM_PROMPT,
   GRADING_SCHEMA,
@@ -26,20 +27,6 @@ function getGeminiClient(): GoogleGenAI {
     apiKey: process.env.GEMINI_API_KEY,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
-}
-
-function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-    try {
-      return JSON.parse(cleaned) as T;
-    } catch {
-      return fallback;
-    }
-  }
 }
 
 async function withTimeoutAndRetry<T>(
@@ -99,7 +86,7 @@ Description (${input.language}): ${input.description}`,
     })
   );
 
-  const parsed = safeJsonParse<Record<string, any>>(intakeResp.text, {});
+  const parsed = parseJsonObject<Record<string, any>>(intakeResp.text, {});
 
   let embedding: number[] = [];
   try {
@@ -185,7 +172,7 @@ Visual score: ${input.visualScore}/100, Semantic score: ${semanticScore}/100, Ti
       30_000,
       2
     );
-    plausibility = safeJsonParse(resp.text, {});
+    plausibility = parseJsonObject(resp.text, {});
   } catch {
     const fallbackResp = await withTimeoutAndRetry(() =>
       ai.models.generateContent({
@@ -199,7 +186,7 @@ Visual score: ${input.visualScore}/100, Semantic score: ${semanticScore}/100, Ti
         },
       })
     );
-    plausibility = safeJsonParse(fallbackResp.text, {});
+    plausibility = parseJsonObject(fallbackResp.text, {});
   }
 
   const scores = computeOverallMatchScore({
@@ -244,7 +231,7 @@ Mix: 1 multiple-choice with plausible decoys (mcq), 1 subtle trap question with 
         },
       })
     );
-    return safeJsonParse(resp.text, { questions: [] });
+    return parseJsonObject(resp.text, { questions: [] });
   } catch {
     const fallback = await withTimeoutAndRetry(() =>
       ai.models.generateContent({
@@ -257,7 +244,7 @@ Mix: 1 multiple-choice with plausible decoys (mcq), 1 subtle trap question with 
         },
       })
     );
-    return safeJsonParse(fallback.text, { questions: [] });
+    return parseJsonObject(fallback.text, { questions: [] });
   }
 }
 
@@ -282,7 +269,7 @@ Claimant answers (same order): ${JSON.stringify(input.claimantAnswers)}`;
         },
       })
     );
-    return safeJsonParse(resp.text, {});
+    return parseJsonObject(resp.text, {});
   } catch {
     const fallback = await withTimeoutAndRetry(() =>
       ai.models.generateContent({
@@ -295,7 +282,7 @@ Claimant answers (same order): ${JSON.stringify(input.claimantAnswers)}`;
         },
       })
     );
-    return safeJsonParse(fallback.text, {});
+    return parseJsonObject(fallback.text, {});
   }
 }
 
@@ -312,5 +299,5 @@ export async function runCloudPreventionTips(statsSummary: string) {
       },
     })
   );
-  return safeJsonParse(resp.text, { tips: [] });
+  return parseJsonObject(resp.text, { tips: [] });
 }

@@ -265,7 +265,7 @@ export const PrivacyPolicyModal: React.FC<{ open: boolean; onClose: () => void }
             <strong>1. Secret-Detail Vault Isolation:</strong> Hidden verification traits (bag contents, scratches, lock-screen clues, serial fragments) are stored exclusively server-side in a locked vault and are never returned to browsers or leaked in match explanations.
           </p>
           <p>
-            <strong>2. Privacy Guard Vision:</strong> Uploaded images containing human faces, student IDs, passports, or payment cards are automatically flagged and masked before public listing.
+            <strong>2. Privacy Guard Vision:</strong> Foundly leaves photos out of new public listings when you or the intake check flags a report as sensitive.
           </p>
           <p>
             <strong>3. Zero Direct Contact Exposure:</strong> Owners and finders never see each other&apos;s phone numbers, email addresses, or home addresses. All exchanges happen through verified public Collection Points with one-time QR codes and 6-digit PINs.

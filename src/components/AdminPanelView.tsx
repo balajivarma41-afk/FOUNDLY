@@ -104,7 +104,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               Fraud Shield &amp; Security Audit Log
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tracks trap-question failures, 24h lockouts, Privacy Guard auto-masking, and karma awards
+              Tracks trap-question failures, 24h lockouts, Privacy Guard flags, and karma awards
             </p>
           </div>
           <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#0B1020] p-1">
@@ -188,7 +188,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             Active Reports Moderation Queue
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Toggle Privacy Guard image masking or archive expired/duplicate case files
+            Set or clear Privacy Guard flags and archive expired or duplicate case files
           </p>
         </div>
 
@@ -222,7 +222,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     </td>
                     <td className="py-3 pr-4 font-mono">
                       {c.sensitiveFlag ? (
-                        <span className="text-amber-500 font-semibold">Masked</span>
+                        <span className="text-amber-500 font-semibold">Photos Hidden</span>
                       ) : (
                         <span className="text-slate-500">Public</span>
                       )}
@@ -234,7 +234,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
                       >
                         <EyeOff className="w-3 h-3" />
-                        {c.sensitiveFlag ? 'Unmask' : 'Mask Photo'}
+                        {c.sensitiveFlag ? 'Clear Flag' : 'Flag Photos'}
                       </button>
                       {c.status !== 'expired' && c.status !== 'closed' && (
                         <button

@@ -100,7 +100,7 @@ export const BrowseGalleryView: React.FC<BrowseGalleryViewProps> = ({ cases, onO
             Public Lost &amp; Found Gallery
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Sensitive IDs and bank cards are automatically masked by Privacy Guard. Secret vault details are never shown here.
+            Privacy Guard withholds flagged photos from the gallery. Secret vault details are never shown here.
           </p>
         </div>
 

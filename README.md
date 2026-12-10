@@ -16,7 +16,7 @@ flowchart LR
     Map["Leaflet + OpenStreetMap + leaflet.heat"]
   end
 
-  subgraph Server["Node/Express + Firebase Cloud Functions (2nd Gen)"]
+  subgraph Server["Node/Express API"]
     Intake["Intake & Privacy Guard\n(gemini-4-hydrogen)"]
     Preview["Fast Preview & EN/HI/TE Translate\n(gemini-3.5-flash-lite)"]
     Embed["Semantic Vectors\n(gemini-embedding-2)"]
@@ -47,13 +47,13 @@ flowchart LR
 ├── server.ts                       # Full-stack Express + Vite server (all Gemini AI endpoints + Secret Vault)
 ├── functions/
 │   ├── prompts.ts                  # All Detective Foundly system prompts & structured JSON schemas
-│   └── index.ts                    # Deployable Firebase Cloud Functions (2nd gen) pipeline
+│   └── index.ts                    # Separate Gemini pipeline helpers
 ├── firestore.rules                 # Hardened Eight-Pillar Firestore Security Rules (ESLint-verified)
 ├── storage.rules                   # Image type & size validated Storage rules
 ├── firebase.json                   # Hosting, Functions, Firestore, Storage configuration
 ├── firebase-blueprint.json         # Strict entity/collection schema blueprint
 ├── security_spec.md                # Phase 0 Dirty Dozen adversarial test specification
-├── firestore.rules.test.ts         # Dirty Dozen rules test suite
+├── firestore.rules.test.ts         # Inventory of planned Firestore emulator cases
 ├── public/                         # PWA manifest icons (SVG + 180/192/512/maskable PNGs)
 └── src/
     ├── App.tsx                     # Root shell, routing, Firebase Auth + Firestore sync, Judge Mode
@@ -73,27 +73,55 @@ flowchart LR
 
 ---
 
-## 3. Firebase CLI Setup & Deployment Steps
+## 3. Local Development and Deployment
+
+### Run locally
+
+Use Node.js 24 and Bun. Install the locked dependencies, copy `.env.example` to `.env`, and set `GEMINI_API_KEY` in that file for the live AI routes.
 
 ```bash
-# 1. Install Firebase CLI & sign in
-npm install -g firebase-tools
-firebase login
-
-# 2. Initialize / select your Firebase project
-firebase use --add
-
-# 3. Store GEMINI_API_KEY securely in Firebase Functions Secrets (never commit keys)
-firebase functions:secrets:set GEMINI_API_KEY
-
-# 4. Run unit tests & security rule lint checks
-npm test
-npx eslint firestore.rules
-
-# 5. Build the PWA frontend and deploy rules, functions, and hosting
-npm run build
-firebase deploy --only firestore:rules,storage,functions,hosting
+bun install --frozen-lockfile
+bun run dev
 ```
+
+Open `http://localhost:3000`. The Express development server provides both Vite and `/api/agent/*`.
+
+### Verify and build
+
+```bash
+bun run lint
+bun run lint:rules
+bun run test
+bun run build
+```
+
+`lint` checks the app and Express server. `lint:rules` checks Firestore rule syntax and lint rules. `test` exercises scoring, a simulated recovery flow, API response handling, verification attempts, handoff confirmation, and sensitive photo rendering. The Firestore scenario inventory lists cases for future emulator tests.
+
+The Gemini pipeline helpers have a separate TypeScript project. Run `npm --prefix functions install`, then `npm --prefix functions run build` to compile them.
+
+### Run the production app
+
+Set `GEMINI_API_KEY` in the server environment. On PowerShell, build the frontend and start Express with:
+
+```powershell
+bun run build
+$env:NODE_ENV = 'production'
+bun run start
+```
+
+On macOS or Linux, start the server with `NODE_ENV=production bun run start` after the build. Express serves the production assets and API from the same origin. Verifying the live flow requires a valid Gemini key and a Firebase project with Google sign-in, the app's named Firestore database, and Cloud Storage configured.
+
+### Deploy Firebase resources
+
+Sign in with the Firebase CLI and select the project that matches `firebase-applet-config.json`. Deploy the rules and indexes to the database configured in `firebase.json`.
+
+```bash
+firebase login
+firebase use --add
+firebase deploy --only firestore,storage
+```
+
+Firebase Hosting serves the built frontend. To use it for the full app, route `/api/agent/*` to the Express host before deploying Hosting. The pipeline helpers under `functions/` currently have no Firebase trigger or HTTP wrapper.
 
 ---
 
