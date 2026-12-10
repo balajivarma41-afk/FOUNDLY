@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import type { CaseFile, CaseType, CollectionPoint, LanguageCode } from '../types/foundly.ts';
 import { agentApi } from '../services/agentApi.ts';
-import { uploadCaseImageToStorage } from '../services/firestoreSync.ts';
 import { compressImageFile } from '../utils/sound.ts';
 import { LeafletMap } from './LeafletMap.tsx';
 
@@ -23,18 +22,7 @@ interface ReportWizardProps {
   lang: LanguageCode;
   collectionPoints: CollectionPoint[];
   onCancel: () => void;
-  onSubmitComplete: (
-    newCase: CaseFile,
-    intakeSummary: {
-      modelUsed: string;
-      confidence: number;
-      secretVaultCount: number;
-      embeddingDimensions: number;
-      sensitiveRegionCount: number;
-    }
-  ) => Promise<void>;
-  currentUserUid: string;
-  currentUserName: string;
+  onSubmitComplete: (newCase: CaseFile) => void;
 }
 
 const CATEGORIES = [
@@ -49,17 +37,32 @@ const CATEGORIES = [
   'Accessories',
 ];
 
+interface SpeechSession {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start(): void;
+  stop(): void;
+  abort(): void;
+  onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+}
+
+const STEPS = ['Photo & Details', 'Location & Time', 'Review & Private Clues'] as const;
+type ReportStep = 1 | 2 | 3;
+
+const CAMPUS_CENTER: [number, number] = [37.8719, -122.2585];
+
 export const ReportWizard: React.FC<ReportWizardProps> = ({
   initialType,
   lang,
   collectionPoints,
   onCancel,
   onSubmitComplete,
-  currentUserUid,
-  currentUserName,
 }) => {
   const [type, setType] = useState<CaseType>(initialType);
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<ReportStep>(1);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [reportLang, setReportLang] = useState<LanguageCode>(lang);
@@ -71,10 +74,9 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const [secretClues, setSecretClues] = useState('');
   const [sensitiveFlag, setSensitiveFlag] = useState(false);
   const [aiCaption, setAiCaption] = useState('');
-  const [translatedEN, setTranslatedEN] = useState('');
-  const [lat, setLat] = useState(37.8719);
-  const [lng, setLng] = useState(-122.2585);
-  const [address, setAddress] = useState('Central Campus Plaza');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [address, setAddress] = useState('');
   const [radiusMeters, setRadiusMeters] = useState(350);
   const [timestamp, setTimestamp] = useState(() => {
     const now = new Date();
@@ -86,13 +88,34 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const attemptIds = useRef(new Map<string, string>());
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const speechRef = useRef<SpeechSession | null>(null);
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(step);
+
+  const colors = colorsText.split(',').map((color) => color.trim()).filter(Boolean);
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  const validCoordinates = Boolean(latitude && longitude) &&
+    Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  const pin: [number, number] | undefined = validCoordinates ? [lat, lng] : undefined;
+
+  useEffect(() => {
+    if (previousStep.current !== step) stepHeadingRef.current?.focus();
+    previousStep.current = step;
+  }, [step]);
+
+  useEffect(() => () => {
+    const session = speechRef.current;
+    speechRef.current = null;
+    session?.abort();
+  }, []);
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList) return;
-    const next: string[] = [...images];
-    for (const file of Array.from(fileList)) {
-      if (next.length >= 4) break;
+    const next: string[] = [];
+    for (const file of Array.from(fileList).slice(0, 4 - images.length)) {
       if (!file.type.startsWith('image/')) continue;
       try {
         const compressed = await compressImageFile(file);
@@ -101,79 +124,87 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         setError('Could not process one of the selected images.');
       }
     }
-    setImages(next);
+    setImages((previous) => [...previous, ...next].slice(0, 4));
   };
 
   const toggleVoiceInput = () => {
-    const SpeechRec =
-      (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any })
-        .SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setError('Voice dictation is not supported in this browser. Type your description instead.');
+    if (speechRef.current) {
+      speechRef.current.stop();
       return;
     }
 
-    if (isListening) {
+    const browser = window as Window & {
+      SpeechRecognition?: new () => SpeechSession;
+      webkitSpeechRecognition?: new () => SpeechSession;
+    };
+    const SpeechRecognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setError('Voice dictation is unavailable in this browser. Type your description instead.');
+      return;
+    }
+
+    const session = new SpeechRecognition();
+    const finish = () => {
+      if (speechRef.current !== session) return;
+      speechRef.current = null;
       setIsListening(false);
-      return;
-    }
-
+    };
+    session.lang = reportLang === 'hi' ? 'hi-IN' : reportLang === 'te' ? 'te-IN' : 'en-US';
+    session.interimResults = false;
+    session.maxAlternatives = 1;
+    session.onresult = (event) => {
+      if (speechRef.current !== session) return;
+      const transcript = event.results?.[0]?.[0]?.transcript;
+      if (transcript) {
+        setDescription((previous) => [previous, transcript].filter(Boolean).join(' ').slice(0, 2000));
+        setTitle((previous) => previous || transcript.slice(0, 140));
+      }
+    };
+    session.onerror = () => {
+      if (speechRef.current === session) setError('Voice dictation failed. Type your description instead.');
+      finish();
+    };
+    session.onend = finish;
+    speechRef.current = session;
     try {
-      const rec = new SpeechRec();
-      rec.lang = reportLang === 'hi' ? 'hi-IN' : reportLang === 'te' ? 'te-IN' : 'en-US';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
+      session.start();
       setIsListening(true);
       setError(null);
-      rec.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript;
-        if (transcript) {
-          setDescription((prev) => (prev ? `${prev} ${transcript}` : transcript));
-          if (!title) {
-            setTitle(transcript.slice(0, 64));
-          }
-        }
-        setIsListening(false);
-      };
-      rec.onerror = () => {
-        setIsListening(false);
-      };
-      rec.onend = () => {
-        setIsListening(false);
-      };
-      rec.start();
     } catch {
-      setIsListening(false);
+      finish();
+      setError('Voice dictation failed to start. Type your description instead.');
     }
   };
 
+  const pickLocation = useCallback((newLat: number, newLng: number) => {
+    setLatitude(String(newLat));
+    setLongitude(String(newLng));
+  }, []);
+
   const runInstantAiPreview = async () => {
-    if (!title.trim() && !description.trim() && images.length === 0) {
-      setError('Add a photo or short description first so Detective Foundly can inspect it.');
+    if (!title.trim() && !description.trim()) {
+      setError('Enter a title or description to preview item details.');
       return;
     }
     setError(null);
     setIsPreviewLoading(true);
     try {
       const resp = await agentApi.previewIntake({
-        title: title.trim() || 'Item photo',
-        description: description.trim() || 'Inspect uploaded image',
+        title: title.trim(),
+        description: description.trim(),
         language: reportLang,
-        imageDataUrl: images[0],
       });
       const p = resp.preview;
-      if (p.category) setCategory(p.category);
-      if (p.brand) setBrand(p.brand);
-      if (p.colors?.length) setColorsText(p.colors.join(', '));
-      if (p.material) setMaterial(p.material);
+      if (p.category && CATEGORIES.includes(p.category)) setCategory(p.category);
+      if (p.brand) setBrand(p.brand.slice(0, 80));
+      if (p.colors?.length) setColorsText(p.colors.filter((color) => color.length <= 24).slice(0, 6).join(', '));
+      if (p.material) setMaterial(p.material.slice(0, 80));
       if (p.hasPersonalDocs) setSensitiveFlag(true);
-      if (p.aiCaption) {
-        setAiCaption(p.aiCaption);
-        if (!title.trim()) setTitle(p.aiCaption.slice(0, 72));
+      const caption = p.aiCaption;
+      if (caption) {
+        setAiCaption(caption);
+        setTitle((previous) => previous.trim() ? previous : caption.slice(0, 140));
       }
-      if (p.translatedDescriptionEN) setTranslatedEN(p.translatedDescriptionEN);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AI preview failed.');
     } finally {
@@ -181,128 +212,86 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
     }
   };
 
+  const goToStep = (nextStep: ReportStep) => {
+    if (isSubmitting || nextStep === step) return;
+    if (nextStep > step) {
+      if (title.trim().length < 2 || description.trim().length < 4) {
+        setStep(1);
+        setError('Enter a title of at least 2 characters and a description of at least 4 characters.');
+        return;
+      }
+      if (colors.length > 6 || colors.some((color) => color.length > 24)) {
+        setStep(1);
+        setError('Enter up to six colors, each no longer than 24 characters.');
+        return;
+      }
+      if (nextStep === 3 && !validCoordinates) {
+        setStep(2);
+        setError('Choose a pin on the map or enter a valid latitude and longitude.');
+        return;
+      }
+      if (nextStep === 3) {
+        if (address.trim().length < 2) {
+          setStep(2);
+          setError('Enter a landmark or general area of at least 2 characters.');
+          return;
+        }
+        const time = Date.parse(timestamp);
+        if (!Number.isFinite(time) || time < 0 || time >= Date.now() + 300_000) {
+          setStep(2);
+          setError('Enter a valid date and time in the past.');
+          return;
+        }
+      }
+    }
+    const session = speechRef.current;
+    speechRef.current = null;
+    session?.abort();
+    setIsListening(false);
+    setError(null);
+    setStep(nextStep);
+  };
+
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step !== 3 || isSubmitting) return;
-    if (title.trim().length < 2 || description.trim().length < 4) {
-      setError('Please provide a clear title and description (at least 4 characters).');
+    const privateClues = [...new Set(secretClues.split('\n').map((line) => line.trim()).filter(Boolean))];
+    if (type === 'found' && privateClues.length === 0) {
+      setError('Add at least one private clue the owner would know.');
       return;
     }
-    const itemDate = new Date(timestamp);
-    if (Number.isNaN(itemDate.getTime())) {
-      setError('Enter a valid date and time for the item.');
-      setStep(2);
+
+    if (privateClues.length > 8 || privateClues.some((clue) => clue.length < 4 || clue.length > 240)) {
+      setError('Use up to eight clues, with 4 to 240 characters per clue.');
       return;
     }
+
     setError(null);
     setIsSubmitting(true);
 
-    const caseId = `case-${Date.now().toString(36)}`;
-    const caseNumber = `CASE-${Math.floor(1070 + Math.random() * 890)}`;
-    const parsedSecrets = secretClues
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     try {
-      let intakeSummary = {
-        modelUsed: 'gemini-4-hydrogen + gemini-embedding-2',
-        confidence: 90,
-        secretVaultCount: parsedSecrets.length,
-        embeddingDimensions: 768,
-        sensitiveRegionCount: sensitiveFlag ? 1 : 0,
-      };
-      let extractedCategory = category;
-      let extractedBrand = brand || 'Unbranded';
-      let extractedMaterial = material || 'Mixed';
-      let extractedColors = colorsText
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean);
-      let finalSensitive = sensitiveFlag;
-      let finalCaption = aiCaption || title.trim();
-      let finalTranslated = translatedEN || description.trim();
-      let keywords: string[] = [];
-
-      try {
-        const intakeResp = await agentApi.runIntake({
-          caseId,
-          type,
-          title: title.trim(),
-          description: description.trim(),
-          language: reportLang,
-          imageDataUrl: images[0],
-          privateClues: parsedSecrets,
-        });
-        const ext = intakeResp.publicExtraction;
-        extractedCategory = ext.category || category;
-        extractedBrand = ext.brand || extractedBrand;
-        extractedMaterial = ext.material || extractedMaterial;
-        if (ext.colors?.length) extractedColors = ext.colors;
-        finalSensitive = finalSensitive || ext.hasPersonalDocs;
-        finalCaption = ext.aiCaption || finalCaption;
-        finalTranslated = ext.translatedDescriptionEN || finalTranslated;
-        keywords = ext.searchKeywords || [];
-        intakeSummary = {
-          modelUsed: intakeResp.modelUsed,
-          confidence: ext.confidence,
-          secretVaultCount: ext.secretVaultCount,
-          embeddingDimensions: ext.embeddingDimensions,
-          sensitiveRegionCount: ext.sensitiveRegionCount,
-        };
-      } catch (aiErr) {
-        console.warn('Gemini intake fallback used:', aiErr);
-        intakeSummary.modelUsed = 'Local fallback (Gemini unavailable)';
-      }
-
-      const uploadedUrls: string[] = [];
-      if (!finalSensitive) {
-        for (let idx = 0; idx < images.length; idx++) {
-          const cloudUrl = await uploadCaseImageToStorage(currentUserUid, caseId, images[idx], idx);
-          uploadedUrls.push(cloudUrl || images[idx]);
-        }
-      }
-
-      const newCase: CaseFile = {
-        id: caseId,
-        caseNumber,
+      const report = {
         type,
-        ownerUid: currentUserUid,
-        ownerName: currentUserName,
-        visibility: 'public',
-        status: 'open',
         title: title.trim(),
         description: description.trim(),
-        translatedDescriptionEN: finalTranslated,
-        category: extractedCategory,
-        colors: extractedColors.length ? extractedColors : ['Unspecified'],
-        brand: extractedBrand,
-        material: extractedMaterial,
-        imageUrls: uploadedUrls,
-        sensitiveFlag: finalSensitive,
-        sensitiveReason: finalSensitive
-          ? 'Privacy Guard withheld photos from this public case.'
-          : undefined,
-        publicAttributes: {
-          shape: 'Standard',
-          size: 'Medium',
-          condition: 'Reported',
-          aiCaption: finalCaption,
-        },
-        location: {
-          lat,
-          lng,
-          address: address.trim() || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-          radiusMeters,
-        },
-        holdingLocation: type === 'found' ? holdingLocation : undefined,
         language: reportLang,
-        timestamp: itemDate.toISOString(),
-        createdAt: new Date().toISOString(),
-        searchKeywords: keywords,
+        category,
+        brand: brand.trim(),
+        material: material.trim(),
+        colors,
+        location: { lat, lng, address: address.trim(), radiusMeters },
+        holdingLocation: type === 'found' ? holdingLocation : undefined,
+        timestamp: new Date(timestamp).toISOString(),
+        images,
+        privateClues,
+        sensitiveFlag,
       };
-
-      await onSubmitComplete(newCase, intakeSummary);
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(report)));
+      const fingerprint = btoa(String.fromCharCode(...new Uint8Array(hash)));
+      const caseId = attemptIds.current.get(fingerprint) ?? crypto.randomUUID();
+      attemptIds.current.set(fingerprint, caseId);
+      const { case: newCase } = await agentApi.submitCase({ caseId, ...report });
+      onSubmitComplete(newCase);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open case file.');
     } finally {
@@ -318,7 +307,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             Open a New Case File
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Takes under 60 seconds. Detective Foundly starts investigating immediately on submit.
+            Add an item description, a location, and any private verification clues.
           </p>
         </div>
         <button
@@ -337,6 +326,8 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
           <button
             type="button"
             onClick={() => setType('lost')}
+            aria-pressed={type === 'lost'}
+            disabled={isSubmitting}
             className={`px-4 py-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
               type === 'lost'
                 ? 'bg-amber-500 text-slate-950'
@@ -348,6 +339,8 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
           <button
             type="button"
             onClick={() => setType('found')}
+            aria-pressed={type === 'found'}
+            disabled={isSubmitting}
             className={`px-4 py-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
               type === 'found'
                 ? 'bg-amber-500 text-slate-950'
@@ -359,22 +352,24 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         </div>
 
         {/* Step Indicator */}
-        <div className="flex items-center gap-3 text-xs font-mono">
-          {[1, 2, 3].map((s) => (
+        <nav aria-label="Report steps" className="flex flex-wrap items-center gap-3 text-xs font-mono">
+          {([1, 2, 3] as const).map((s) => (
             <button
               key={s}
               type="button"
-              onClick={() => setStep(s as 1 | 2 | 3)}
+              onClick={() => goToStep(s)}
+              aria-current={step === s ? 'step' : undefined}
+              disabled={isSubmitting}
               className={`cursor-pointer ${
                 step === s
-                  ? 'text-amber-600 dark:text-amber-400 font-semibold'
-                  : 'text-slate-400 dark:text-slate-500'
+                  ? 'text-amber-800 dark:text-amber-400 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              0{s}. {s === 1 ? 'Photo & Details' : s === 2 ? 'Map & Time' : 'Review & Vault'}
+              {s}. {STEPS[s - 1]}
             </button>
           ))}
-        </div>
+        </nav>
       </div>
 
       {error && (
@@ -383,18 +378,27 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleFinalSubmit} className="mt-6 space-y-6">
+      <p className="sr-only" role="status">{isSubmitting ? 'Saving report.' : ''}</p>
+
+      <form onSubmit={handleFinalSubmit} className="mt-6 space-y-4">
+        <h2
+          ref={stepHeadingRef}
+          tabIndex={-1}
+          className="scroll-mt-24 font-display text-lg font-semibold text-slate-900 dark:text-white"
+        >
+          Step {step} of {STEPS.length}. {STEPS[step - 1]}
+        </h2>
         {step === 1 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-6 space-y-6">
             {/* Photo Upload + Camera Capture */}
             <div>
               <div className="flex items-center justify-between">
-                <label className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Photos (up to 4 · auto-compressed)
-                </label>
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  Privacy Guard withholds flagged photos
-                </span>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Photos (up to 4)
+                </p>
+                <p id="report-photos-hint" className="text-xs text-slate-600 dark:text-slate-400">
+                  Photos stay private. Avoid photographing personal information.
+                </p>
               </div>
               <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {images.map((src, i) => (
@@ -407,7 +411,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                       type="button"
                       onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
                       className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-950/80 text-white flex items-center justify-center cursor-pointer"
-                      aria-label="Remove photo"
+                      aria-label={`Remove photo ${i + 1}`}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -417,7 +421,8 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-amber-500 transition-colors cursor-pointer"
+                    aria-describedby="report-photos-hint"
+                    className="h-28 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-amber-800 dark:hover:text-amber-300 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5">
                       <Upload className="w-4 h-4" />
@@ -434,19 +439,25 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 capture="environment"
                 multiple
                 className="hidden"
-                onChange={(e) => handleFiles(e.target.files)}
+                onChange={(e) => {
+                  void handleFiles(e.target.files);
+                  e.target.value = '';
+                }}
               />
             </div>
 
             {/* Title & Language */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
-                <label className="block text-sm font-semibold text-slate-900 dark:text-white mb-1.5">
+                <label htmlFor="report-title" className="block text-sm font-semibold text-slate-900 dark:text-white mb-1.5">
                   Item Title
                 </label>
                 <input
+                  id="report-title"
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={140}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={
@@ -458,17 +469,18 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-sm font-semibold text-slate-900 dark:text-white mb-1.5">
+                <label htmlFor="report-language" className="block text-sm font-semibold text-slate-900 dark:text-white mb-1.5">
                   Report Language
                 </label>
                 <select
+                  id="report-language"
                   value={reportLang}
                   onChange={(e) => setReportLang(e.target.value as LanguageCode)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
                 >
-                  <option value="en">English (EN)</option>
-                  <option value="hi">हिन्दी (Hindi)</option>
-                  <option value="te">తెలుగు (Telugu)</option>
+                  <option value="en" lang="en">English</option>
+                  <option value="hi" lang="hi">हिन्दी</option>
+                  <option value="te" lang="te">తెలుగు</option>
                 </select>
               </div>
             </div>
@@ -476,7 +488,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             {/* Description + Voice Dictation */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-sm font-semibold text-slate-900 dark:text-white">
+                <label htmlFor="report-description" className="text-sm font-semibold text-slate-900 dark:text-white">
                   Description (Voice or Text)
                 </label>
                 <button
@@ -484,20 +496,24 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                   onClick={toggleVoiceInput}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                     isListening
-                      ? 'bg-red-500 text-white'
+                      ? 'bg-red-700 text-white'
                       : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500'
                   }`}
                 >
                   {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  {isListening ? 'Listening...' : 'Speak Report'}
+                  {isListening ? 'Stop dictation' : 'Speak report'}
                 </button>
               </div>
+              <span className="sr-only" role="status">{isListening ? 'Listening for dictation.' : ''}</span>
               <textarea
+                id="report-description"
                 rows={4}
                 required
+                minLength={4}
+                maxLength={2000}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe where it was last seen, visible features, brand, or color. Speak in English, Hindi, or Telugu — Gemini translates automatically for cross-language matching."
+                placeholder="Describe where it was last seen and any visible features, brand, or color."
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
               />
             </div>
@@ -509,10 +525,10 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                   <Sparkles className="w-4 h-4 text-amber-500" />
                   Instant AI Intake Preview (Low-Latency)
                 </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  {aiCaption
-                    ? `Here's what Detective Foundly sees: ${aiCaption}`
-                    : 'Auto-extract category, colors, brand, material, and Privacy Guard status before submitting.'}
+                <p role="status" className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  {isPreviewLoading
+                    ? 'Scanning the report.'
+                    : aiCaption || 'Preview suggested category, colors, brand, and material before submitting.'}
                 </p>
               </div>
               <button
@@ -535,10 +551,11 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             {/* Editable Extracted Public Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-category" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Category
                 </label>
                 <select
+                  id="report-category"
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
@@ -551,11 +568,13 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-brand" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Brand
                 </label>
                 <input
                   type="text"
+                  id="report-brand"
+                  maxLength={80}
                   value={brand}
                   onChange={(e) => setBrand(e.target.value)}
                   placeholder="e.g., Bellroy, Apple"
@@ -563,11 +582,12 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-colors" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Colors
                 </label>
                 <input
                   type="text"
+                  id="report-colors"
                   value={colorsText}
                   onChange={(e) => setColorsText(e.target.value)}
                   placeholder="Navy, Black"
@@ -575,11 +595,13 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-material" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Material
                 </label>
                 <input
                   type="text"
+                  id="report-material"
+                  maxLength={80}
                   value={material}
                   onChange={(e) => setMaterial(e.target.value)}
                   placeholder="Canvas, Leather"
@@ -591,7 +613,7 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => setStep(2)}
+                onClick={() => goToStep(2)}
                 className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
               >
                 Next: Pin Location &amp; Time
@@ -603,20 +625,59 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         {step === 2 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-6 space-y-5">
             <div>
-              <label className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-amber-500" />
-                Click anywhere on the map to place the {type === 'lost' ? 'last-seen' : 'found'} pin
-              </label>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                {type === 'lost' ? 'Where did you last see it?' : 'Where did you find it?'}
+              </h3>
+              <p id="report-coordinates-hint" className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Enter coordinates or select a point on the map. The public listing shows only an approximate location.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="report-latitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Latitude
+                  </label>
+                  <input
+                    id="report-latitude"
+                    type="number"
+                    inputMode="decimal"
+                    min={-90}
+                    max={90}
+                    step="any"
+                    required
+                    value={latitude}
+                    onChange={(event) => setLatitude(event.target.value)}
+                    aria-describedby="report-coordinates-hint"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="report-longitude" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Longitude
+                  </label>
+                  <input
+                    id="report-longitude"
+                    type="number"
+                    inputMode="decimal"
+                    min={-180}
+                    max={180}
+                    step="any"
+                    required
+                    value={longitude}
+                    onChange={(event) => setLongitude(event.target.value)}
+                    aria-describedby="report-coordinates-hint"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
               <div className="mt-3">
                 <LeafletMap
-                  center={[lat, lng]}
+                  center={pin ?? CAMPUS_CENTER}
                   zoom={15}
                   mode="picker"
+                  pickerPosition={pin}
                   pickerRadiusMeters={radiusMeters}
-                  onPickLocation={(newLat, newLng) => {
-                    setLat(newLat);
-                    setLng(newLng);
-                  }}
+                  onPickLocation={pickLocation}
                   className="h-72 w-full rounded-xl overflow-hidden"
                 />
               </div>
@@ -624,23 +685,29 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  Landmark / Address
+                <label htmlFor="report-address" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  Landmark or general area
                 </label>
                 <input
                   type="text"
+                  id="report-address"
+                  required
+                  minLength={2}
+                  maxLength={240}
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="e.g., Bancroft & Telegraph Bus Stop"
+                  placeholder="e.g., Central Campus Plaza"
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-time" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   About when?
                 </label>
                 <input
+                  id="report-time"
                   type="datetime-local"
+                  required
                   value={timestamp}
                   onChange={(e) => setTimestamp(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white font-mono"
@@ -650,15 +717,17 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
 
             <div>
               <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="font-medium text-slate-600 dark:text-slate-300">
-                  Uncertainty Radius
-                </span>
-                <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-                  {radiusMeters}m
+                <label htmlFor="report-radius" className="font-medium text-slate-600 dark:text-slate-300">
+                  Uncertainty radius
+                </label>
+                <span aria-hidden="true" className="font-mono font-semibold text-amber-800 dark:text-amber-400 tabular-nums">
+                  {radiusMeters} m
                 </span>
               </div>
               <input
+                id="report-radius"
                 type="range"
+                aria-valuetext={`${radiusMeters} meters`}
                 min={100}
                 max={2500}
                 step={50}
@@ -670,10 +739,11 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
 
             {type === 'found' && (
               <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="report-holding-location" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Where is the item being held safely?
                 </label>
                 <select
+                  id="report-holding-location"
                   value={holdingLocation}
                   onChange={(e) => setHoldingLocation(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white"
@@ -691,24 +761,17 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
-                onClick={() => setStep(1)}
+                onClick={() => goToStep(1)}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Back
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (Number.isNaN(new Date(timestamp).getTime())) {
-                    setError('Enter a valid date and time for the item.');
-                    return;
-                  }
-                  setError(null);
-                  setStep(3);
-                }}
+                onClick={() => goToStep(3)}
                 className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
               >
-                Next: Secret Vault &amp; Submit
+                Next: Review &amp; Private Clues
               </button>
             </div>
           </div>
@@ -717,20 +780,23 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
         {step === 3 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-6 space-y-5">
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
-                <Lock className="w-4 h-4 text-amber-500" />
-                Secret-Detail Vault (Private · Never Shown Publicly)
-              </div>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                {type === 'found'
-                  ? 'Add 1–3 hidden marks, stickers, contents, or scratches (one per line). Detective Foundly locks these server-side and uses them only to verify the true owner.'
-                  : 'Optional: list private identifying details only you would know so Detective Foundly can verify matches faster.'}
+              <label htmlFor="report-clues" className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                Private verification clues {type === 'found' ? '(required)' : '(optional)'}
+              </label>
+              <p id="report-clues-hint" className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Give a short, specific answer only the owner would know. Enter up to eight clues, one per line.
+                Clues stay private and help Foundly verify ownership.
               </p>
               <textarea
+                id="report-clues"
                 rows={3}
+                required={type === 'found'}
+                disabled={isSubmitting}
+                aria-describedby="report-clues-hint"
                 value={secretClues}
                 onChange={(e) => setSecretClues(e.target.value)}
-                placeholder={'Green dinosaur keychain inside pocket\nYellow Physics 7B notebook\nTiny scratch near bottom zipper'}
+                placeholder="e.g., Green dinosaur keychain inside the front pocket"
                 className="mt-3 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1020] px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
               />
             </div>
@@ -746,25 +812,25 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
               <span className="text-sm text-slate-700 dark:text-slate-300">
                 <strong className="inline-flex items-center gap-1 text-slate-900 dark:text-white">
                   <ShieldAlert className="w-4 h-4 text-amber-500" />
-                  Withhold photos from the public case
+                  Flag this report as sensitive
                 </strong>
                 <span className="block text-xs text-slate-500 dark:text-slate-400">
-                  Enable if any photo shows an ID card, passport, face, or financial card. Gemini Vision can also flag the first photo on submit.
+                  Flag reports that include a face, identity document, or other personal information.
                 </span>
               </span>
             </label>
 
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-1">
-              <p className="font-semibold text-slate-900 dark:text-white">{title || 'Untitled item'}</p>
+              <p lang={reportLang} className="font-semibold text-slate-900 dark:text-white">{title}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                {type.toUpperCase()} · {category} · {brand || 'Unbranded'} · {address} ({radiusMeters}m)
+                {type.toUpperCase()} · {category} · {brand || 'Unbranded'} · {address.trim() || 'Selected location'} ({radiusMeters} m)
               </p>
             </div>
 
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
-                onClick={() => setStep(2)}
+                onClick={() => goToStep(2)}
                 disabled={isSubmitting}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 disabled:opacity-60 cursor-pointer"
               >
@@ -778,12 +844,12 @@ export const ReportWizard: React.FC<ReportWizardProps> = ({
                 {isSubmitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Opening Case &amp; Running Stakeout...
+                    Saving report…
                   </>
                 ) : (
                   <>
                     <Check className="w-4 h-4" />
-                    Submit &amp; Dispatch Detective Foundly
+                    Submit report
                   </>
                 )}
               </button>

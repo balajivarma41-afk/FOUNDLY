@@ -19,6 +19,7 @@ interface ImpactDashboardViewProps {
   cases: CaseFile[];
   leaderboard: UserProfile[];
   preventionTips: PreventionTip[];
+  canRequestTips: boolean;
   onUpdateTips: (tips: PreventionTip[]) => void;
 }
 
@@ -26,6 +27,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
   cases,
   leaderboard,
   preventionTips,
+  canRequestTips,
   onUpdateTips,
 }) => {
   const [refreshingTips, setRefreshingTips] = useState(false);
@@ -106,12 +108,11 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
     setRefreshingTips(true);
     setTipsError(null);
     try {
-      const topAddresses = Array.from(new Set(cases.map((c) => c.location.address))).slice(0, 6);
       const summary =
         cases.length > 0
           ? `Total cases: ${cases.length}. Top categories: ${categoryData
               .map((c) => `${c.name} (${c.count})`)
-              .join(', ')}. Active hotspots: ${topAddresses.join(', ')}.`
+              .join(', ')}.`
           : 'Fresh campus lost-and-found deployment. Generate high-impact general campus loss prevention tips for electronics, bags, keys, and student IDs.';
       const resp = await agentApi.generatePreventionTips(summary);
       if (resp.tips?.length) {
@@ -393,7 +394,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
           </div>
           <button
             type="button"
-            disabled={refreshingTips}
+            disabled={refreshingTips || !canRequestTips}
             onClick={handleRefreshTips}
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >

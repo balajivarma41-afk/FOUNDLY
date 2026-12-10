@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useState } from 'react';
+import { MotionConfig, motion } from 'motion/react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -11,9 +11,7 @@ import {
   MessageSquare,
   Radar,
   Send,
-  ShieldCheck,
   Sparkles,
-  XCircle,
 } from 'lucide-react';
 import type {
   AgentLogStep,
@@ -24,24 +22,24 @@ import type {
   HandoffRecord,
   LanguageCode,
 } from '../types/foundly.ts';
-import { agentApi } from '../services/agentApi.ts';
+import { agentApi, type PrivateReportDetails } from '../services/agentApi.ts';
 import { t } from '../i18n/translations.ts';
 import { ItemVisual } from './ItemVisual.tsx';
 import { LeafletMap } from './LeafletMap.tsx';
 
 interface CaseDetailViewProps {
   caseFile: CaseFile;
+  currentUid: string;
+  lang: LanguageCode;
   allCases: CaseFile[];
   matches: CaseMatch[];
   logs: AgentLogStep[];
   handoff?: HandoffRecord;
-  lang: LanguageCode;
   onBack: () => void;
   onRunStakeoutScan: (caseFile: CaseFile) => Promise<void>;
   onStartVerification: (match: CaseMatch) => void;
   onRejectMatch: (matchId: string) => void;
-  onKeepWatching: (caseId: string) => void;
-  onOpenHandoff: (handoff: HandoffRecord) => void;
+  onOpenHandoff: (handoffId: string) => void;
 }
 
 const RadialGauge: React.FC<{ score: number }> = ({ score }) => {
@@ -82,26 +80,59 @@ const RadialGauge: React.FC<{ score: number }> = ({ score }) => {
 
 export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   caseFile,
+  currentUid,
+  lang,
   allCases,
   matches,
   logs,
   handoff,
-  lang,
   onBack,
   onRunStakeoutScan,
   onStartVerification,
   onRejectMatch,
-  onKeepWatching,
   onOpenHandoff,
 }) => {
+  const ownReport = currentUid === caseFile.ownerUid;
+  const canScan = ownReport && caseFile.publicationVersion === 2 && (caseFile.status === 'open' || caseFile.status === 'matched');
   const [isScanning, setIsScanning] = useState(false);
+  const [privateDetails, setPrivateDetails] = useState<PrivateReportDetails>();
+  const [privateOpen, setPrivateOpen] = useState(false);
+  const [privateError, setPrivateError] = useState('');
+  const [photoRequest, setPhotoRequest] = useState<{ index: number }>();
+  const photoIndex = photoRequest?.index;
+  const [photo, setPhoto] = useState<{ index: number; dataUrl?: string; error?: string }>();
+
+  useEffect(() => {
+    if (!privateOpen || !photoRequest) return;
+    const { index: photoIndex } = photoRequest;
+    const controller = new AbortController();
+    void agentApi.readPrivatePhoto(caseFile.id, photoIndex, controller.signal)
+      .then(({ imageDataUrl }) => {
+        if (!controller.signal.aborted) setPhoto({ index: photoIndex, dataUrl: imageDataUrl });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPhoto({ index: photoIndex, error: 'Could not load this private photo.' });
+      });
+    return () => controller.abort();
+  }, [caseFile.id, photoRequest, privateOpen]);
+
+  async function showPrivateDetails() {
+    setPrivateError('');
+    setPrivateOpen(true);
+    try {
+      const { details } = await agentApi.readPrivateReport(caseFile.id);
+      setPrivateDetails(details);
+    } catch (error) {
+      setPrivateError(error instanceof Error ? error.message : 'Could not load your original report.');
+    }
+  }
 
   // Ask Detective Foundly multi-turn chatbot state
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([
     {
       id: 'init-detective',
       role: 'model',
-      text: `I have ${caseFile.caseNumber} (${caseFile.title}) open on my desk. Ask me about our confidence breakdown, travel plausibility, or safe recovery steps.`,
+      text: 'Ask about safe recovery steps. Keep private details and handoff codes out of chat.',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -110,7 +141,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
 
   // Google Search Grounding state
   const [groundingQuery, setGroundingQuery] = useState(
-    `Transit lost and found offices near ${caseFile.location.address}`
+    'Transit lost and found offices near me'
   );
   const [groundingAnswer, setGroundingAnswer] = useState<string | null>(null);
   const [groundingSources, setGroundingSources] = useState<GroundedSource[]>([]);
@@ -150,8 +181,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
     try {
       const resp = await agentApi.chat({
         mode: 'detective',
-        context: `Case ${caseFile.caseNumber} (${caseFile.type}, status=${caseFile.status}): ${caseFile.title}. Location: ${caseFile.location.address}. Public summary: ${caseFile.translatedDescriptionEN || caseFile.description}. Active matches: ${relatedMatches.length}.`,
-        history: nextHistory
+
+        history: chatHistory
           .filter((m) => m.role === 'user' || m.role === 'model')
           .slice(-10)
           .map((m) => ({ role: m.role as 'user' | 'model', text: m.text })),
@@ -188,7 +219,6 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
     try {
       const resp = await agentApi.searchGrounding({
         query: groundingQuery.trim(),
-        cityOrCampus: caseFile.location.address,
       });
       setGroundingAnswer(resp.answer);
       setGroundingSources(resp.sources || []);
@@ -200,7 +230,11 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   };
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      {ownReport && caseFile.publicationVersion !== 2 && (
+        <p className="rounded-lg border border-slate-400 p-3">This earlier report is visible to you. File a new report to enable matching and verification.</p>
+      )}
       {/* Top Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-start gap-3">
@@ -232,13 +266,14 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
           {handoff && (
             <button
               type="button"
-              onClick={() => onOpenHandoff(handoff)}
+              onClick={() => onOpenHandoff(handoff.id)}
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               Open Safe Handoff
             </button>
           )}
+          {canScan && (
           <button
             type="button"
             disabled={isScanning}
@@ -248,10 +283,66 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             {isScanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radar className="w-4 h-4" />}
             {isScanning ? 'Running Deep Match Scan...' : 'Run Stakeout Match Scan'}
           </button>
+          )}
         </div>
       </div>
 
       {/* 3-Column Hero Investigation Layout */}
+      {ownReport && caseFile.publicationVersion === 2 && (
+        <section className="rounded-xl border border-slate-300 p-4 dark:border-slate-700">
+          <button type="button" aria-expanded={privateOpen} aria-controls="original-report-details"
+            className="rounded border border-slate-400 px-3 py-2"
+            onClick={() => {
+              if (!privateOpen) {
+                void showPrivateDetails();
+                return;
+              }
+              setPrivateOpen(false);
+              setPhotoRequest(undefined);
+              setPhoto(undefined);
+            }}>
+            {privateOpen ? 'Hide my original report' : 'View my original report'}
+          </button>
+          <div id="original-report-details" hidden={!privateOpen}>
+            {privateError && <p role="alert" className="mt-2 text-red-700 dark:text-red-300">{privateError}</p>}
+            {privateOpen && !privateError && !privateDetails && <p role="status" className="mt-2">Loading private report…</p>}
+            {privateDetails && (
+              <dl className="mt-3 grid gap-1">
+                <dt className="font-semibold">Your title</dt>
+                <dd>{privateDetails.title}</dd>
+                <dt className="font-semibold">Your description</dt>
+                <dd className="whitespace-pre-line">{privateDetails.description}</dd>
+                <dt className="font-semibold">Your saved location</dt>
+                <dd>{privateDetails.location.address} ({privateDetails.location.lat}, {privateDetails.location.lng})</dd>
+                <dt className="font-semibold">Private photos</dt>
+                <dd>{privateDetails.photoCount} stored</dd>
+              </dl>
+            )}
+            {privateDetails && privateDetails.photoCount > 0 && (
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap gap-2" aria-label="Choose an uploaded image" role="group">
+                  {Array.from({ length: privateDetails.photoCount }, (_, index) => (
+                    <button key={index} type="button" aria-pressed={photoIndex === index}
+                      className="rounded border border-slate-400 px-3 py-2 aria-pressed:bg-amber-400 aria-pressed:text-slate-950"
+                      onClick={() => {
+                        if (photoIndex === index && !photo?.error) return;
+                        setPhoto(undefined);
+                        setPhotoRequest({ index });
+                      }}>
+                      Photo {index + 1}
+                    </button>
+                  ))}
+                </div>
+                {photoIndex !== undefined && photo?.index !== photoIndex && <p role="status">Loading private photo…</p>}
+                {photo?.error && <p role="alert" className="text-red-700 dark:text-red-300">{photo.error}</p>}
+                {photo?.dataUrl && <img src={photo.dataUrl} alt={'Your private uploaded photo ' + (photo.index + 1)}
+                  className="max-h-72 max-w-full rounded object-contain" />}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN (4 cols): Item Details, Map, Google Search Grounding */}
         <div className="lg:col-span-4 space-y-5">
@@ -337,20 +428,22 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             <div className="flex gap-2">
               <input
                 type="text"
+                aria-label="Search for local lost and found offices"
+                maxLength={500}
                 value={groundingQuery}
                 onChange={(e) => setGroundingQuery(e.target.value)}
                 className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-3 py-1.5 text-xs text-slate-900 dark:text-white"
               />
               <button
                 type="button"
-                disabled={groundingLoading}
+                disabled={groundingLoading || !currentUid}
                 onClick={runSearchGrounding}
                 className="shrink-0 rounded-lg bg-slate-900 dark:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white dark:text-slate-950 hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {groundingLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Search'}
               </button>
             </div>
-            {groundingError && <p className="text-xs text-red-500">{groundingError}</p>}
+            {groundingError && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{groundingError}</p>}
             {groundingAnswer && (
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                 <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
@@ -384,7 +477,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                  {t(lang, 'detectiveNotebook')}
+                  <span lang={lang}>{t(lang, 'detectiveNotebook')}</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Live transparent timeline of reasoning, evidence &amp; confidence
@@ -491,6 +584,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             <form onSubmit={sendDetectiveChat} className="mt-3 flex gap-2">
               <input
                 type="text"
+                aria-label="Message for Foundly"
+                maxLength={1500}
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Ask about match confidence or next steps..."
@@ -498,7 +593,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
               />
               <button
                 type="submit"
-                disabled={chatLoading || !chatInput.trim()}
+                disabled={chatLoading || !currentUid || !chatInput.trim()}
                 className="shrink-0 rounded-lg bg-amber-500 px-3 py-2 text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
                 aria-label="Send message"
               >
@@ -514,7 +609,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                  {t(lang, 'evidenceBoard')}
+                  <span lang={lang}>{t(lang, 'evidenceBoard')}</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Explainable 5-signal match scores
@@ -528,10 +623,10 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
             {relatedMatches.length === 0 ? (
               <div className="py-8 text-center space-y-3">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                  Stakeout Watch Active
+                  Potential matches
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No candidate above 50% yet. Run a Stakeout Scan or wait — Foundly re-scans automatically whenever a new report arrives.
+                  No matches are visible on this report. Foundly checks eligible reports when new ones are filed.
                 </p>
               </div>
             ) : (
@@ -542,8 +637,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                   const counterpart = allCases.find((c) => c.id === counterpartId);
 
                   const signals = [
-                    { label: 'Visual (35%)', value: match.scores.visual },
-                    { label: 'Semantic (25%)', value: match.scores.semantic },
+                    { label: 'Appearance traits (35%)', value: match.scores.visual },
+                    { label: 'Text similarity (25%)', value: match.scores.semantic },
                     { label: 'Location (15%)', value: match.scores.location },
                     { label: 'Plausibility (15%)', value: match.scores.plausibility },
                     { label: 'Time (10%)', value: match.scores.time },
@@ -611,43 +706,35 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
 
                       {/* Decision Actions */}
                       <div className="pt-2 flex flex-col gap-2">
-                        {match.status === 'verified' && handoff ? (
+                        {(match.status === 'verified' || match.status === 'completed') && (
                           <button
                             type="button"
-                            onClick={() => onOpenHandoff(handoff)}
-                            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+                            onClick={() => onOpenHandoff(match.handoffId || match.id)}
+                            className="rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
                           >
-                            <CheckCircle2 className="w-4 h-4" />
-                            Proceed to Safe Handoff
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onStartVerification(match)}
-                            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            {t(lang, 'looksLikeMine')} (Start Verification)
+                            Open Safe Handoff
                           </button>
                         )}
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onRejectMatch(match.id)}
-                            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-red-500/60 cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            {t(lang, 'notMine')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onKeepWatching(caseFile.id)}
-                            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-amber-500/60 cursor-pointer"
-                          >
-                            <Radar className="w-3.5 h-3.5" />
-                            {t(lang, 'keepWatching')}
-                          </button>
-                        </div>
+                        {(match.status === 'suggested' || match.status === 'verifying') && (
+                          <>
+                            {match.lostOwnerUid === currentUid && (
+                              <button
+                                type="button"
+                                onClick={() => onStartVerification(match)}
+                                className="rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                              >
+                                Verify ownership
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onRejectMatch(match.id)}
+                              className="rounded-lg border border-slate-400 px-3 py-2 text-xs font-medium"
+                            >
+                              Dismiss match
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -659,10 +746,11 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
           {/* AI Transparency Note */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0E1529] p-4 flex items-start gap-2.5 text-xs text-slate-500 dark:text-slate-400">
             <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-            <p>{t(lang, 'aiTransparency')}</p>
+            <p lang={lang}>{t(lang, 'aiTransparency')}</p>
           </div>
         </div>
       </div>
     </div>
+    </MotionConfig>
   );
 };

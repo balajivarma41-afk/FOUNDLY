@@ -1,27 +1,28 @@
 import type {
   AuditLogEntry,
   CaseFile,
+  CaseLocation,
+  CaseMatch,
+  CaseType,
   GroundedSource,
+  HandoffRecord,
   LanguageCode,
-  MatchScores,
   PreventionTip,
   VerificationQuestion,
 } from '../types/foundly.ts';
-import { getAuthHeaders } from '../lib/firebase.ts';
 import { readAgentResponse } from './agentApiResponse.ts';
 
-async function requestJson<T>(url: string, body?: unknown): Promise<T> {
-  const authHeaders = await getAuthHeaders();
-  const response = await fetch(
-    url,
-    body === undefined
-      ? { headers: authHeaders }
-      : {
-          method: 'POST',
-          headers: { ...authHeaders, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }
-  );
+async function requestJson<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const { getAuthHeaders } = await import('../lib/firebase.ts');
+  const headers = await getAuthHeaders();
+  const response = await fetch(url, body === undefined
+    ? { headers, signal }
+    : {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
   return readAgentResponse<T>(response);
 }
 
@@ -29,7 +30,6 @@ export interface IntakePreviewResponse {
   modelUsed: string;
   preview: {
     category?: string;
-    subcategory?: string;
     colors?: string[];
     brand?: string;
     material?: string;
@@ -39,46 +39,34 @@ export interface IntakePreviewResponse {
   };
 }
 
-export interface IntakeResponse {
-  modelUsed: string;
-  publicExtraction: {
-    category: string;
-    subcategory: string;
-    colors: string[];
-    brand: string;
-    material: string;
-    publicAttributes: {
-      shape?: string;
-      size?: string;
-      condition?: string;
-      distinctivePublicFeature?: string;
-      aiCaption?: string;
-    };
-    hasPersonalDocs: boolean;
-    sensitiveRegionCount: number;
-    translatedDescriptionEN: string;
-    searchKeywords: string[];
-    aiCaption: string;
-    confidence: number;
-    secretVaultCount: number;
-    embeddingDimensions: number;
-  };
+export interface ReportPayload {
+  caseId: string;
+  type: CaseType;
+  title: string;
+  description: string;
+  language: LanguageCode;
+  category: string;
+  brand: string;
+  material: string;
+  colors: string[];
+  location: CaseLocation;
+  holdingLocation?: string;
+  timestamp: string;
+  images?: string[];
+  privateClues?: string[];
+  sensitiveFlag?: boolean;
 }
 
-export interface MatchEngineResult {
-  matches: Array<{
-    lostCaseId: string;
-    foundCaseId: string;
-    lostOwnerUid: string;
-    foundOwnerUid: string;
-    scores: MatchScores;
-    tier: 'match' | 'possible';
-    distanceMeters: number;
-    plausibilityNote: string;
-    evidenceBullets: string[];
-    explanation: string;
-    modelUsed: string;
-  }>;
+export interface PrivateReportDetails {
+  title: string;
+  description: string;
+  brand: string;
+  material: string;
+  colors: string[];
+  location: CaseLocation;
+  holdingLocation?: string;
+  timestamp: string;
+  photoCount: number;
 }
 
 export interface VerifyStartResponse {
@@ -100,76 +88,52 @@ export interface VerifySubmitResponse {
   maxAttempts: number;
   lockedUntil?: string;
   feedback: string;
-  handoffCredentials?: {
-    qrToken: string;
-    pin: string;
-  };
+  handoff?: HandoffRecord;
 }
 
 export const agentApi = {
-  previewIntake(payload: {
-    title: string;
-    description: string;
-    language: LanguageCode;
-    imageDataUrl?: string;
-  }) {
+  previewIntake(payload: { title: string; description: string; language: LanguageCode }) {
     return requestJson<IntakePreviewResponse>('/api/agent/preview', payload);
   },
 
-  runIntake(payload: {
-    caseId: string;
-    type: 'lost' | 'found';
-    title: string;
-    description: string;
-    language: LanguageCode;
-    imageDataUrl?: string;
-    privateClues?: string[];
-  }) {
-    return requestJson<IntakeResponse>('/api/agent/intake', payload);
+  submitCase(payload: ReportPayload) {
+    return requestJson<{ case: CaseFile; matches: CaseMatch[] }>('/api/agent/intake', payload);
   },
 
-  findMatches(sourceCase: CaseFile, candidates: CaseFile[]) {
-    return requestJson<MatchEngineResult>('/api/agent/match', {
-      sourceCase: {
-        id: sourceCase.id,
-        type: sourceCase.type,
-        title: sourceCase.title,
-        description: sourceCase.description,
-        translatedDescriptionEN: sourceCase.translatedDescriptionEN,
-        category: sourceCase.category,
-        colors: sourceCase.colors,
-        brand: sourceCase.brand,
-        timestamp: sourceCase.timestamp,
-        location: sourceCase.location,
-      },
-      candidates: candidates.map((c) => ({
-        id: c.id,
-        type: c.type,
-        ownerUid: c.ownerUid,
-        title: c.title,
-        description: c.description,
-        translatedDescriptionEN: c.translatedDescriptionEN,
-        category: c.category,
-        colors: c.colors,
-        brand: c.brand,
-        timestamp: c.timestamp,
-        location: c.location,
-      })),
-    });
+  readPrivateReport(caseId: string) {
+    return requestJson<{ details: PrivateReportDetails }>('/api/agent/case/private', { caseId });
   },
 
-  startVerification(payload: {
-    matchId: string;
-    foundCaseId: string;
-    foundTitle: string;
-    foundPublicSummary: string;
-    lostReportDescription: string;
-  }) {
-    return requestJson<VerifyStartResponse>('/api/agent/verify/start', payload);
+  readPrivatePhoto(caseId: string, index: number, signal?: AbortSignal) {
+    return requestJson<{ imageDataUrl: string }>('/api/agent/case/photo', { caseId, index }, signal);
   },
 
-  submitVerification(payload: { verificationId: string; answers: string[] }) {
-    return requestJson<VerifySubmitResponse>('/api/agent/verify/submit', payload);
+  findMatches(caseId: string) {
+    return requestJson<{ matches: CaseMatch[] }>('/api/agent/match', { caseId });
+  },
+
+  dismissMatch(matchId: string) {
+    return requestJson<{ match: CaseMatch }>('/api/agent/match/dismiss', { matchId });
+  },
+
+  startVerification(matchId: string, signal?: AbortSignal) {
+    return requestJson<VerifyStartResponse>('/api/agent/verify/start', { matchId }, signal);
+  },
+
+  submitVerification(verificationId: string, answers: string[]) {
+    return requestJson<VerifySubmitResponse>('/api/agent/verify/submit', { verificationId, answers });
+  },
+
+  readHandoff(handoffId: string, signal?: AbortSignal) {
+    return requestJson<{ handoff: HandoffRecord }>('/api/agent/handoff/read', { handoffId }, signal);
+  },
+
+  confirmHandoff(handoffId: string, credential?: string) {
+    return requestJson<{ handoff: HandoffRecord }>('/api/agent/handoff/confirm', { handoffId, credential });
+  },
+
+  archiveCase(caseId: string) {
+    return requestJson<{ case: CaseFile }>('/api/admin/cases/archive', { caseId });
   },
 
   getAdminAuditLogs() {
@@ -178,7 +142,6 @@ export const agentApi = {
 
   chat(payload: {
     mode: 'mediator' | 'detective';
-    context?: string;
     history: Array<{ role: 'user' | 'model'; text: string }>;
     message: string;
   }) {
@@ -188,17 +151,6 @@ export const agentApi = {
   searchGrounding(payload: { query: string; cityOrCampus?: string }) {
     return requestJson<{ answer: string; sources: GroundedSource[]; modelUsed: string }>(
       '/api/agent/search-grounding',
-      payload
-    );
-  },
-
-  translate(payload: { text: string; targetLanguage: LanguageCode }) {
-    return requestJson<{ translatedText: string; modelUsed: string }>('/api/agent/translate', payload);
-  },
-
-  semanticSearch(payload: { query: string; cases: Array<{ id: string; text: string }> }) {
-    return requestJson<{ ranked: Array<{ id: string; score: number }>; modelUsed: string }>(
-      '/api/agent/semantic-search',
       payload
     );
   },

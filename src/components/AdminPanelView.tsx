@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Archive, Database, EyeOff, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Archive, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { AuditLogEntry, CaseFile } from '../types/foundly.ts';
 
 interface AdminPanelViewProps {
@@ -7,13 +7,10 @@ interface AdminPanelViewProps {
   auditLogs: AuditLogEntry[];
   isAdmin: boolean;
   isSignedIn: boolean;
-  seeding: boolean;
   onSignIn: () => void;
   onReturnHome: () => void;
-  onToggleSensitive: (caseId: string) => void;
   onArchiveCase: (caseId: string) => void;
   onOpenCase: (caseId: string) => void;
-  onSeedSampleData: () => Promise<void>;
 }
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
@@ -21,13 +18,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   auditLogs,
   isAdmin,
   isSignedIn,
-  seeding,
   onSignIn,
   onReturnHome,
-  onToggleSensitive,
   onArchiveCase,
   onOpenCase,
-  onSeedSampleData,
 }) => {
   const [severityFilter, setSeverityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
 
@@ -81,18 +75,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             Moderation &amp; Security Audit Panel
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            All moderation changes sync directly to Cloud Firestore under verified administrator credentials.
+            Archive published reports and review security events.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={seeding}
-          onClick={() => void onSeedSampleData()}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#11192F] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-500 disabled:opacity-60 cursor-pointer whitespace-nowrap self-start"
-        >
-          <Database className="w-3.5 h-3.5 text-amber-500" />
-          {seeding ? 'Seeding Database...' : 'Seed Starter Collection Points & Sample Cases'}
-        </button>
+
       </div>
 
       {/* Fraud Shield Audit Log */}
@@ -104,7 +90,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               Fraud Shield &amp; Security Audit Log
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tracks trap-question failures, 24h lockouts, Privacy Guard flags, and karma awards
+              Records staff moderation and recovery security events
             </p>
           </div>
           <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#0B1020] p-1">
@@ -204,7 +190,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="py-2.5 pr-4 font-medium">Case</th>
                   <th className="py-2.5 pr-4 font-medium">Item</th>
                   <th className="py-2.5 pr-4 font-medium">Status</th>
-                  <th className="py-2.5 pr-4 font-medium">Privacy Guard</th>
+                  <th className="py-2.5 pr-4 font-medium">Photos</th>
                   <th className="py-2.5 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -221,22 +207,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       {c.status}
                     </td>
                     <td className="py-3 pr-4 font-mono">
-                      {c.sensitiveFlag ? (
-                        <span className="text-amber-500 font-semibold">Photos Hidden</span>
-                      ) : (
-                        <span className="text-slate-500">Public</span>
-                      )}
+                      Private
                     </td>
                     <td className="py-3 text-right whitespace-nowrap space-x-2">
-                      <button
-                        type="button"
-                        onClick={() => onToggleSensitive(c.id)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
-                      >
-                        <EyeOff className="w-3 h-3" />
-                        {c.sensitiveFlag ? 'Clear Flag' : 'Flag Photos'}
-                      </button>
-                      {c.status !== 'expired' && c.status !== 'closed' && (
+
+                      {(c.status === 'open' || c.status === 'matched') && (
                         <button
                           type="button"
                           onClick={() => onArchiveCase(c.id)}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.heat';
@@ -18,12 +18,16 @@ interface LeafletMapProps {
   zoom?: number;
   markers?: MapMarkerItem[];
   mode?: 'markers' | 'picker' | 'heatmap';
+  pickerPosition?: [number, number];
   pickerRadiusMeters?: number;
   heatPoints?: Array<[number, number, number]>;
   onPickLocation?: (lat: number, lng: number) => void;
   onSelectMarker?: (id: string) => void;
   className?: string;
 }
+
+const NO_MARKERS: MapMarkerItem[] = [];
+const NO_HEAT_POINTS: Array<[number, number, number]> = [];
 
 function getMarkerColor(tone?: MapMarkerItem['tone']) {
   switch (tone) {
@@ -43,10 +47,11 @@ function getMarkerColor(tone?: MapMarkerItem['tone']) {
 export const LeafletMap: React.FC<LeafletMapProps> = ({
   center,
   zoom = 15,
-  markers = [],
+  markers = NO_MARKERS,
   mode = 'markers',
+  pickerPosition,
   pickerRadiusMeters = 300,
-  heatPoints = [],
+  heatPoints = NO_HEAT_POINTS,
   onPickLocation,
   onSelectMarker,
   className = 'h-72 w-full rounded-xl overflow-hidden',
@@ -55,15 +60,26 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const heatLayerRef = useRef<L.Layer | null>(null);
+  const [centerLat, centerLng] = center;
+  const [pinLat, pinLng] = pickerPosition ?? [];
+
+  const pickLocation = useCallback((point: L.LatLng) => {
+    const { lat, lng } = point.wrap();
+    onPickLocation?.(Number(lat.toFixed(5)), Number(lng.toFixed(5)));
+  }, [onPickLocation]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const map = L.map(containerRef.current, {
       center,
       zoom,
       zoomControl: true,
       scrollWheelZoom: false,
+      zoomAnimation: animate,
+      fadeAnimation: animate,
+      markerZoomAnimation: animate,
     });
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -90,23 +106,20 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.setView(center, zoom, { animate: true });
-  }, [center[0], center[1], zoom]);
+    const viewZoom = mode === 'picker' ? map.getZoom() : zoom;
+    map.setView([centerLat, centerLng], viewZoom, { animate: false });
+  }, [centerLat, centerLng, mode, zoom]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || mode !== 'picker') return;
 
-    const handleClick = (e: L.LeafletMouseEvent) => {
-      if (mode === 'picker' && onPickLocation) {
-        onPickLocation(Number(e.latlng.lat.toFixed(5)), Number(e.latlng.lng.toFixed(5)));
-      }
-    };
+    const handleClick = (e: L.LeafletMouseEvent) => pickLocation(e.latlng);
     map.on('click', handleClick);
     return () => {
       map.off('click', handleClick);
     };
-  }, [mode, onPickLocation]);
+  }, [mode, pickLocation]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -120,8 +133,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
 
     if (mode === 'picker') {
-      const [lat, lng] = center;
-      L.circle([lat, lng], {
+      if (pinLat === undefined || pinLng === undefined) return;
+      L.circle([pinLat, pinLng], {
         radius: pickerRadiusMeters,
         color: '#FFB020',
         fillColor: '#FFB020',
@@ -129,7 +142,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         weight: 2,
       }).addTo(group);
 
-      L.circleMarker([lat, lng], {
+      L.circleMarker([pinLat, pinLng], {
         radius: 8,
         color: '#0B1020',
         weight: 2,
@@ -165,12 +178,12 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         }).addTo(group);
       }
 
-      const circle = L.circleMarker([m.lat, m.lng], {
-        radius: m.tone === 'point' ? 9 : 7,
-        color: '#0B1020',
-        weight: 2,
-        fillColor: color,
-        fillOpacity: 0.95,
+      const dot = document.createElement('span');
+      dot.className = 'absolute inset-1 rounded-full border-2 border-slate-950';
+      dot.style.backgroundColor = color;
+      const marker = L.marker([m.lat, m.lng], {
+        title: m.title,
+        icon: L.divIcon({ className: 'map-result-marker', html: dot, iconSize: [24, 24] }),
       });
 
       const popupEl = document.createElement('div');
@@ -186,19 +199,47 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         popupEl.appendChild(sub);
       }
 
-      circle.bindPopup(popupEl);
       if (onSelectMarker) {
-        circle.on('click', () => onSelectMarker(m.id));
+        marker.on('click', () => onSelectMarker(m.id));
+        marker.on('keydown', (event: L.LeafletKeyboardEvent) => {
+          const { key } = event.originalEvent;
+          if (key !== 'Enter' && key !== ' ') return;
+          event.originalEvent.preventDefault();
+          onSelectMarker(m.id);
+        });
+      } else {
+        marker.bindPopup(popupEl);
       }
-      circle.addTo(group);
+      marker.addTo(group);
+      marker.getElement()?.setAttribute('aria-label', m.title);
     }
-  }, [markers, mode, center[0], center[1], pickerRadiusMeters, heatPoints, onSelectMarker]);
+  }, [markers, mode, pinLat, pinLng, pickerRadiusMeters, heatPoints, onSelectMarker]);
 
   return (
-    <div
-      ref={containerRef}
-      className={`border border-slate-200 dark:border-slate-800 ${className}`}
-      aria-label="Interactive OpenStreetMap view"
-    />
+    <>
+      <div
+        ref={containerRef}
+        role="region"
+        aria-label={mode === 'picker' ? 'Report location map' : 'OpenStreetMap'}
+        aria-describedby={mode === 'picker' ? 'map-picker-help' : undefined}
+        className={`border border-slate-200 dark:border-slate-800 ${className}`}
+      />
+      {mode === 'picker' && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p id="map-picker-help" className="text-xs text-slate-600 dark:text-slate-400">
+            Select a point on the map, or focus the map and pan with the arrow keys to use its center.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (mapRef.current) pickLocation(mapRef.current.getCenter());
+            }}
+            className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+          >
+            Use map center
+          </button>
+        </div>
+      )}
+    </>
   );
 };

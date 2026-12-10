@@ -1,23 +1,15 @@
-# Foundly Security Specification (Phase 0 TDD)
+# FOUNDLY security checks
 
-## 1. Data Invariants
-1. **Secret-Detail Vault Isolation**: `cases/{caseId}/private/{docId}` is completely unreadable and unwritable by any client SDK. Secret attributes, answer keys, and embeddings remain exclusively server-side.
-2. **PII Split Isolation**: User email addresses, FCM tokens, and internal trust scores live under `users/{userId}/private/profile` and are strictly restricted to `isOwner(userId)` or `isAdmin()`.
-3. **Owner Integrity & Temporal Integrity**: A user can only create `cases/{caseId}` with `ownerUid == request.auth.uid`, valid ID regex, strict key allowlist, bounded string/array lengths, and `createdAt == request.time`.
-4. **Terminal State Locking**: Once a case reaches `status in ['closed', 'expired']` or a handoff reaches `status == 'completed'`, non-admin clients cannot mutate it.
-5. **Participant-Scoped Matches & Handoffs**: Only the `lostOwnerUid`, `foundOwnerUid`, or an admin can read or confirm a match/handoff.
-6. **Admin Isolation**: Only verified admins (`balajivarma41@gmail.com` with `email_verified == true` or `admins/{uid}`) can moderate reports, add collection points, or read `auditLogs`.
+## Trust boundaries
 
-## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
-1. **Secret Vault Read**: Any signed-in user attempting `get` on `/cases/case-1/private/vault`.
-2. **PII Snooping**: User B attempting `get` on `/users/userA/private/profile`.
-3. **Identity Spoofing on Case Create**: User B creating `/cases/case-99` with `ownerUid: "userA"`.
-4. **Shadow Field Injection (Ghost Field)**: User A creating a case with an extra key `isAdminApproved: true`.
-5. **Karma Self-Escalation**: User A updating `/users/userA` attempting to change `karma: 99999` or `badges: ["Campus Hero"]`.
-6. **Terminal State Resurrection**: User A updating a `closed` case back to `status: "open"`.
-7. **Timestamp Forgery**: User A creating a case with a backdated `createdAt` not equal to `request.time`.
-8. **ID Poisoning / Resource Exhaustion**: Creating `/cases/<200-char-invalid-id$!>` or a 10KB title string.
-9. **Unauthorized Audit Log Read**: Regular user listing `/auditLogs`.
-10. **Cross-User Notification Read**: User B reading `/notifications/notif-owned-by-A`.
-11. **Handoff Hijack**: User C attempting to read or set `confirmedByOwner: true` on a handoff between User A and User B.
-12. **Unverified Admin Email Spoof**: Caller presenting `email: "balajivarma41@gmail.com"` with `email_verified: false` attempting to create a `/collectionPoints/cp-evil`.
+- Firebase verifies the identity and email of the caller before workflow requests. The server loads the stored match and case owners to authorize each transition.
+- The public report is a limited projection. Original content and photos are written through Admin SDK credentials, with direct client access denied by Firebase rules.
+- Verify a claim against the real finder-provided detail. Store the attempt count by claimant and found item. Expire verification sessions and apply the lockout across Express instances.
+- Issue pickup credentials to the owner only. The finder redeems one credential, and the final transaction closes both reports. Clients read the shared handoff status and cannot create or advance it directly.
+- Bound JSON and image sizes and meter authenticated API calls with shared Firestore quotas. Keep private details and pickup credentials out of provider prompts.
+
+## Verification
+
+- `bun run lint:rules` performs Firestore static linting.
+- `bun run test:integration` checks deployed rule behavior in local emulators and exercises a normal two-account recovery across Auth, Storage, Firestore, and Express.
+- Confirm staging IAM, token revocation for legacy objects, data retention, real OAuth, and the project-specific deploy configuration before a public rollout. See the README for migration notes.

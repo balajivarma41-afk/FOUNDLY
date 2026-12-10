@@ -34,6 +34,7 @@ export interface PublicAttributes {
 
 export interface CaseFile {
   id: string;
+  publicationVersion?: number;
   caseNumber: string;
   type: CaseType;
   ownerUid: string;
@@ -82,6 +83,7 @@ export interface CaseMatch {
   plausibilityNote: string;
   tier: 'match' | 'possible';
   status: MatchStatus;
+  handoffId?: string;
   createdAt: string;
 }
 
@@ -136,6 +138,7 @@ export interface HandoffRecord {
   confirmedByOwner: boolean;
   confirmedByFinder: boolean;
   status: 'active' | 'completed' | 'cancelled';
+  credentialExpiresAt?: string;
   createdAt: string;
   completedAt?: string;
 }
@@ -158,6 +161,7 @@ export interface AppNotification {
   body: string;
   caseId?: string;
   matchId?: string;
+  handoffId?: string;
   read: boolean;
   createdAt: string;
 }

@@ -1,107 +1,51 @@
-# FOUNDLY: The Lost & Found Detective
+# FOUNDLY
 
-An AI-powered Lost & Found platform where an autonomous Gemini detective agent (**Detective Foundly**) investigates every case file through a transparent, privacy-first recovery loop:
+FOUNDLY is a campus lost-and-found app. People file reports, compare possible matches, and confirm a handoff in person at a staffed location. The live workflow uses React, Express, Firebase Authentication, Firestore, and Cloud Storage. The interactive walkthrough uses synthetic cases.
 
-`INTAKE -> INVESTIGATE -> MATCH -> INTERROGATE -> NOTIFY -> HANDOFF -> CLOSE`
+## Run locally
 
----
-
-## 1. Architecture Diagram
-
-```mermaid
-flowchart LR
-  subgraph Client["React + Vite PWA (Mobile-First)"]
-    UI["Landing · 60s Report Wizard · Kanban · Case Detail · Interrogation · Handoff · Impact Heatmap · Judge Mode"]
-    Auth["Firebase Auth (Google Sign-In)"]
-    Map["Leaflet + OpenStreetMap + leaflet.heat"]
-  end
-
-  subgraph Server["Node/Express API"]
-    Intake["Intake & Privacy Guard\n(gemini-4-hydrogen)"]
-    Preview["Fast Preview & EN/HI/TE Translate\n(gemini-3.5-flash-lite)"]
-    Embed["Semantic Vectors\n(gemini-embedding-2)"]
-    Plaus["High-Thinking Plausibility\n(gemini-4-carbon · ThinkingLevel.HIGH)"]
-    Verify["Dynamic Interrogation & Grader\n(gemini-4-neon)"]
-    Ground["Local Web Intel\n(gemini-4-hydrogen + Google Search)"]
-    Vault[("Server-Only Secret-Detail Vault\n(Never Client-Readable)")]
-  end
-
-  subgraph Data["Firebase Cloud Platform"]
-    FS[("Cloud Firestore\n(Eight-Pillar Security Rules)")]
-    ST[("Cloud Storage\n(Validated Uploads)")]
-  end
-
-  UI --> Auth
-  UI --> Map
-  UI <--> FS
-  UI --> Intake & Preview & Plaus & Verify & Ground
-  Intake --> Embed --> Vault
-  Verify <--> Vault
-  Intake --> ST
-```
-
-## 2. Folder Tree
-
-```text
-/
-├── server.ts                       # Full-stack Express + Vite server (all Gemini AI endpoints + Secret Vault)
-├── functions/
-│   ├── prompts.ts                  # All Detective Foundly system prompts & structured JSON schemas
-│   └── index.ts                    # Separate Gemini pipeline helpers
-├── firestore.rules                 # Hardened Eight-Pillar Firestore Security Rules (ESLint-verified)
-├── storage.rules                   # Image type & size validated Storage rules
-├── firebase.json                   # Hosting, Functions, Firestore, Storage configuration
-├── firebase-blueprint.json         # Strict entity/collection schema blueprint
-├── security_spec.md                # Phase 0 Dirty Dozen adversarial test specification
-├── firestore.rules.test.ts         # Inventory of planned Firestore emulator cases
-├── public/                         # PWA manifest icons (SVG + 180/192/512/maskable PNGs)
-└── src/
-    ├── App.tsx                     # Root shell, routing, Firebase Auth + Firestore sync, Judge Mode
-    ├── lib/firebase.ts             # Firebase SDK init (explicit firestoreDatabaseId) + error handler
-    ├── services/
-    │   ├── agentApi.ts             # Typed client API for /api/agent/*
-    │   └── firestoreSync.ts        # Firestore CRUD with payload bounds
-    ├── data/seedData.ts            # 25 realistic cases, 5 Collection Points, 3 true matches, 60s Judge script
-    ├── utils/
-    │   ├── scoring.ts              # Haversine, cosine similarity, time/location decay, weighted overall score
-    │   ├── scoring.test.ts         # Unit tests + E2E happy-path verification
-    │   └── sound.ts                # Match ping chime & client-side image compression
-    ├── i18n/translations.ts        # English, Hindi, and Telugu UI localization
-    ├── hooks/usePWAInstall.ts      # Install prompt & offline status hooks
-    └── components/                 # Landing, ReportWizard, Kanban, CaseDetail, Verification, Handoff, Browse, Impact, Points, Admin, JudgeMode, LeafletMap
-```
-
----
-
-## 3. Local Development and Deployment
-
-### Run locally
-
-Use Node.js 24 and Bun. Install the locked dependencies, copy `.env.example` to `.env`, and set `GEMINI_API_KEY` in that file for the live AI routes.
+Use Node.js 24 and Bun 1.4.5.
 
 ```bash
 bun install --frozen-lockfile
 bun run dev
 ```
 
-Open `http://localhost:3000`. The Express development server provides both Vite and `/api/agent/*`.
+Open `http://127.0.0.1:3000`. The landing page, gallery, and demo can open without a Gemini key. To file real reports, configure a Firebase project, enable Google sign-in, and give the Express server Firebase Application Default Credentials. For a local development setup, secure ADC or a local Firebase Emulator Suite can provide those credentials. Keep service-account files outside the repository. `firebase-applet-config.json` contains the public browser settings and default project, database, and bucket identifiers. Update it and the database entry in `firebase.json` together when changing projects.
 
-### Verify and build
+Set `GEMINI_API_KEY` to enable optional text assistance, such as report preview and prevention tips. Matching, ownership verification, and handoffs run independently of Gemini. The server requires a verified Firebase account for AI requests and enforces shared quotas.
+
+## Verify a change
 
 ```bash
 bun run lint
 bun run lint:rules
 bun run test
 bun run build
+bun run test:build-size
+bun run test:integration
+bunx playwright install --only-shell chromium
+bun run test:e2e
 ```
 
-`lint` checks the app and Express server. `lint:rules` checks Firestore rule syntax and lint rules. `test` exercises scoring, a simulated recovery flow, API response handling, verification attempts, handoff confirmation, and sensitive photo rendering. The Firestore scenario inventory lists cases for future emulator tests.
+Integration tests require Java 21 and start local Auth, Firestore, and Storage emulators under the synthetic project `demo-foundly`. They use two test accounts, run the real HTTP workflow, and check closed case state and access rules. Playwright checks the built UI in Chromium. GitHub Actions runs these checks and installs the optional Functions helpers from their separate lockfile.
 
-The Gemini pipeline helpers have a separate TypeScript project. Run `npm --prefix functions install`, then `npm --prefix functions run build` to compile them.
+```bash
+npm --prefix functions ci
+npm --prefix functions run build
+```
 
-### Run the production app
+## Reports and handoffs
 
-Set `GEMINI_API_KEY` in the server environment. On PowerShell, build the frontend and start Express with:
+- Public listings contain structured item traits, a coarse location, and the event day. Free text, precise location, custody details, and photos live in server-only records and objects. Public listings use Firebase UIDs to connect owner records. Signed-in owners can open their original report details and privately view their photos.
+- Finder reports require a short private description of a distinctive feature the owner could know. The server checks the claimant's answer against the stored detail. Verification attempts and lockouts persist in Firestore.
+- A saved report is checked against a bounded set of eligible opposite-type reports. Matching uses deterministic scoring and sends notifications to both affected accounts. A durable queue retries interrupted scans while the Express service is running.
+- After verification, the owner can see a short-lived pickup PIN and QR token. The finder enters either credential in person. Firestore commits both confirmations, both case closures, and the completed match atomically on the second confirmation. Only the owner receives the credential through the API.
+- The moderation console uses a verified account with an `admin: true` Firebase custom claim or a trusted `admins/{uid}` record. Provision that role from a privileged operator environment.
+
+## Deploy
+
+Build the client, then serve it and the API from the same Express origin behind HTTPS. The API expects Firebase ADC through an attached workload identity or a secure `GOOGLE_APPLICATION_CREDENTIALS` path. Use the least-privileged identity that can read Auth users, manage the app's Firestore records, and read and write report objects. The browser project, server project, Firestore database, and bucket must agree. Keep report objects private at the bucket IAM level as well as in Firebase Storage rules.
 
 ```powershell
 bun run build
@@ -109,41 +53,12 @@ $env:NODE_ENV = 'production'
 bun run start
 ```
 
-On macOS or Linux, start the server with `NODE_ENV=production bun run start` after the build. Express serves the production assets and API from the same origin. Verifying the live flow requires a valid Gemini key and a Firebase project with Google sign-in, the app's named Firestore database, and Cloud Storage configured.
+Use `GET /api/health` for process liveness. Release verification also needs a signed-in staging report and handoff to confirm Auth, database indexes, Storage, and that environment's HTTPS and OAuth configuration. The optional Firebase Hosting SPA needs an explicit `/api/**` route to the Express service before its catch-all HTML rewrite. The `functions/` helpers do not implement that route.
 
-### Deploy Firebase resources
+Deploy the checked-in Firestore rules, indexes, and Storage rules to the configured staging project first. Wait for the indexes to become ready before trying the flow. Coordinate the same changes with the production client and API rollout. Set a retention period for private records and original images based on the deployment's policy.
 
-Sign in with the Firebase CLI and select the project that matches `firebase-applet-config.json`. Deploy the rules and indexes to the database configured in `firebase.json`.
+### Existing deployments
 
-```bash
-firebase login
-firebase use --add
-firebase deploy --only firestore,storage
-```
+Earlier reports remain readable by their owners in My Cases. They are omitted from the upgraded public gallery and matching. Earlier claims and handoffs need manual reconciliation. For ongoing cases, ask their owners to refile the report and preserve any required history in a restricted backup. Simply marking earlier records with the new publication version may expose their unsanitized text and coordinates.
 
-Firebase Hosting serves the built frontend. To use it for the full app, route `/api/agent/*` to the Express host before deploying Hosting. The pipeline helpers under `functions/` currently have no Firebase trigger or HTTP wrapper.
-
----
-
-## 4. Hackathon Screenshot Checklist
-
-1. **Landing Hero**: Animated magnifying lens scanning the dark-navy noir desk + live recovery counters + `Run 60s Judge Mode`.
-2. **60-Second Report Wizard**: Camera/photo upload, Voice dictation (EN/HI/TE), instant low-latency AI preview, Leaflet radius pin, and Secret-Detail Vault field.
-3. **Case Detail (Hero Screen)**: 3-column view showing Item + Map + Search Grounding (left), animated **Detective's Notebook** timeline (center), and **Evidence Board** with Radial Score Gauge + 5-signal bars (right).
-4. **Dynamic Interrogation**: Calm chat-style verification with plausible trap decoys and semantic grading.
-5. **Safe Handoff Protocol**: Scannable QR code, 6-digit handover PIN, Collection Point map, AI Mediator chat, and dual confirmation confetti.
-6. **Impact Dashboard**: Recharts funnel/category/recovery-time graphs, Leaflet hotspot heatmap, Gemini Prevention Tips, and Karma Leaderboard.
-7. **Judge Mode Overlay**: Live 60-second narrated loop animating every step in real time.
-
----
-
-## 5. Two-Minute Hackathon Pitch & Demo Script
-
-- **0:00–0:20 (The Hook)**: Traditional Lost & Found boards fail in two opposite ways—either items sit unmatched in text lists, or posting photos publicly lets impostors claim someone else's laptop or wallet. **Foundly** replaces passive boards with an autonomous Gemini investigator: *Detective Foundly*.
-- **0:20–0:50 (Judge Mode Live Walkthrough)**: Click **Run 60s Judge Mode** right on the hero screen. Watch a student lose a navy waxed-canvas backpack on Campus Shuttle 51B and a finder post one 95 minutes later at the terminus.
-- **0:50–1:25 (Four Core Innovations)**:
-  1. **Secret-Detail Vault**: Gemini splits every upload into public traits and private hidden proofs (interior green dinosaur keychain, lab notebook, scratches) locked strictly server-side.
-  2. **Explainable Detective's Notebook & High-Thinking Plausibility**: Judges see *how* Foundly scores Visual, Semantic, Time, Location, and physical travel plausibility (`gemini-4-carbon`, `ThinkingLevel.HIGH`) while rejecting decoys.
-  3. **Dynamic Trap Interrogation & Fraud Shield**: Claimants answer bespoke questions including plausible decoy traps, graded semantically by `gemini-4-neon` with automatic 24-hour lockout on fraud patterns.
-  4. **Standing Stakeout & Safe Handoff**: Every lost report stays on watch, auto-rescanning new finds across English, Hindi, and Telugu, then closes via a one-time QR code, 6-digit PIN, Collection Point map, and Good Samaritan Karma.
-- **1:25–2:00 (Live Interactive Proof)**: Open `CASE-1041`, click **This looks like mine** to run a live Gemini interrogation, toggle **Impact Dashboard** to show the Leaflet hotspot heatmap and AI Prevention Tips, and highlight Privacy Guard auto-masking on `CASE-1049`.
+As part of rollout, inventory and revoke old Firebase Storage download tokens for legacy uploads, and verify object IAM. A Firebase download URL can stay usable after a rules update until its token is revoked. Perform the token review before taking real reports on the new service.

@@ -1,92 +1,37 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Bell, Lock, Menu, Plus, X } from 'lucide-react';
-import {
-  auth,
-  checkIsUserAdmin,
-  signInWithGoogle,
-  signOutUser,
-} from './lib/firebase.ts';
-import {
-  SEED_CASES,
-  SEED_COLLECTION_POINTS,
-  SEED_PREVENTION_TIPS,
-} from './data/seedData.ts';
-import type {
-  AgentLogStep,
-  AppNotification,
-  AuditLogEntry,
-  CaseFile,
-  CaseMatch,
-  CaseType,
-  CollectionPoint,
-  HandoffRecord,
-  LanguageCode,
-  PreventionTip,
-  UserProfile,
-} from './types/foundly.ts';
-import { agentApi } from './services/agentApi.ts';
-import {
-  loadAdminAuditLogsFromFirestore,
-  loadAgentLogsForCaseFromFirestore,
-  loadCollectionPointsFromFirestore,
-  loadLeaderboardFromFirestore,
-  loadPublicCasesFromFirestore,
-  loadUserCasesFromFirestore,
-  loadUserHandoffsFromFirestore,
-  loadUserMatchesFromFirestore,
-  loadUserNotificationsFromFirestore,
-  markNotificationReadInFirestore,
-  saveAdminAuditLogToFirestore,
-  saveAgentStepToFirestore,
-  saveCaseToFirestore,
-  saveCollectionPointToFirestore,
-  saveHandoffToFirestore,
-  saveMatchToFirestore,
-  saveNotificationToFirestore,
-  syncUserProfileToFirestore,
-  updateCaseModerationInFirestore,
-  updateCaseStatusInFirestore,
-  updateHandoffConfirmationInFirestore,
-  updateMatchStatusInFirestore,
-} from './services/firestoreSync.ts';
-import { t } from './i18n/translations.ts';
-import { playMatchPing } from './utils/sound.ts';
 import { LandingView } from './components/LandingView.tsx';
-import { ReportWizard } from './components/ReportWizard.tsx';
-import { MyCasesKanban } from './components/MyCasesKanban.tsx';
-import { CaseDetailView } from './components/CaseDetailView.tsx';
-import { VerificationView } from './components/VerificationView.tsx';
-import { HandoffView } from './components/HandoffView.tsx';
-import { BrowseGalleryView } from './components/BrowseGalleryView.tsx';
-import { ImpactDashboardView } from './components/ImpactDashboardView.tsx';
-import { CollectionPointsView } from './components/CollectionPointsView.tsx';
-import { AdminPanelView } from './components/AdminPanelView.tsx';
-import { JudgeModeOverlay } from './components/JudgeModeOverlay.tsx';
-import { PrivacyPolicyModal, WorkspaceDrawer } from './components/WorkspaceDrawer.tsx';
 import { OfflineBanner } from './components/PWAInstallButton.tsx';
+import { useWorkspace, mergeById } from './hooks/useWorkspace.ts';
+import { t } from './i18n/translations.ts';
+import { agentApi } from './services/agentApi.ts';
+import { readRoute, routePath, type Route } from './services/routes.ts';
+import type {
+  AgentLogStep, AuditLogEntry, CaseFile, LanguageCode, PreventionTip, UserProfile,
+} from './types/foundly.ts';
 
-type ActiveRoute =
-  | { view: 'landing' }
-  | { view: 'cases' }
-  | { view: 'browse' }
-  | { view: 'impact' }
-  | { view: 'points' }
-  | { view: 'admin' }
-  | { view: 'report'; type: CaseType }
-  | { view: 'case_detail'; caseId: string }
-  | { view: 'verify'; matchId: string }
-  | { view: 'handoff'; handoffId: string };
+const ReportWizard = lazy(() => import('./components/ReportWizard.tsx').then((m) => ({ default: m.ReportWizard })));
+const MyCasesKanban = lazy(() => import('./components/MyCasesKanban.tsx').then((m) => ({ default: m.MyCasesKanban })));
+const CaseDetailView = lazy(() => import('./components/CaseDetailView.tsx').then((m) => ({ default: m.CaseDetailView })));
+const VerificationView = lazy(() => import('./components/VerificationView.tsx').then((m) => ({ default: m.VerificationView })));
+const HandoffView = lazy(() => import('./components/HandoffView.tsx').then((m) => ({ default: m.HandoffView })));
+const BrowseGalleryView = lazy(() => import('./components/BrowseGalleryView.tsx').then((m) => ({ default: m.BrowseGalleryView })));
+const ImpactDashboardView = lazy(() => import('./components/ImpactDashboardView.tsx').then((m) => ({ default: m.ImpactDashboardView })));
+const CollectionPointsView = lazy(() => import('./components/CollectionPointsView.tsx').then((m) => ({ default: m.CollectionPointsView })));
+const AdminPanelView = lazy(() => import('./components/AdminPanelView.tsx').then((m) => ({ default: m.AdminPanelView })));
+const JudgeModeOverlay = lazy(() => import('./components/JudgeModeOverlay.tsx').then((m) => ({ default: m.JudgeModeOverlay })));
+const WorkspaceDrawer = lazy(() => import('./components/WorkspaceDrawer.tsx').then((m) => ({ default: m.WorkspaceDrawer })));
+const PrivacyPolicyModal = lazy(() => import('./components/WorkspaceDrawer.tsx').then((m) => ({ default: m.PrivacyPolicyModal })));
 
-function mergeById<T extends { id: string }>(incoming: T[], existing: T[]): T[] {
-  const map = new Map<string, T>();
-  for (const item of existing) map.set(item.id, item);
-  for (const item of incoming) map.set(item.id, item);
-  return Array.from(map.values());
+const primaryButton = 'rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-400';
+const compactButton = 'rounded-lg border border-slate-300 p-2 dark:border-slate-600 hover:border-amber-500';
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
 export default function App() {
-  const [route, setRoute] = useState<ActiveRoute>({ view: 'landing' });
+  const [route, setRoute] = useState(() => readRoute(window.location.pathname));
   const [darkMode, setDarkMode] = useState(true);
   const [lang, setLang] = useState<LanguageCode>('en');
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -94,1063 +39,376 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [judgeModeOpen, setJudgeModeOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const [seeding, setSeeding] = useState(false);
-
-  // Firebase Auth & Admin verification state
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [loadingWorkspace, setLoadingWorkspace] = useState(true);
-  const activeUserUid = useRef<string | undefined>(undefined);
-
-  // Production Live Firestore State (no demo seed data injected on boot)
-  const [cases, setCases] = useState<CaseFile[]>([]);
-  const [matches, setMatches] = useState<CaseMatch[]>([]);
-  const [agentLogs, setAgentLogs] = useState<AgentLogStep[]>([]);
-  const [handoffs, setHandoffs] = useState<HandoffRecord[]>([]);
-  const [collectionPoints, setCollectionPoints] = useState<CollectionPoint[]>([]);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [leaderboard, setLeaderboard] = useState<UserProfile[]>([]);
+  const [toast, setToast] = useState<string>();
+  const [lookup, setLookup] = useState<{ key: string; item?: CaseFile }>();
+  const [notebook, setNotebook] = useState<{ key: string; steps: AgentLogStep[] }>();
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [preventionTips, setPreventionTips] = useState<PreventionTip[]>(SEED_PREVENTION_TIPS);
+  const [leaderboard, setLeaderboard] = useState<UserProfile[]>([]);
+  const [preventionTips, setPreventionTips] = useState<PreventionTip[]>([]);
+  const main = useRef<HTMLElement>(null);
+  const workspace = useWorkspace(lang);
+  const { user, currentUid, authReady, isAdmin, cases, matches, handoffs, notifications, points } = workspace;
+  const uid = user?.uid ?? '';
+  const caseId = route.view === 'case_detail' ? route.caseId : undefined;
+  const listedCase = caseId ? cases.find((item) => item.id === caseId) : undefined;
+  const caseKey = uid + '/' + (caseId ?? '');
+  const activeCase = listedCase || (lookup?.key === caseKey ? lookup.item : undefined);
+  const path = routePath(route);
+  const previousPath = useRef(path);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4200);
-  };
+  function navigate(next: Route) {
+    const nextPath = routePath(next);
+    if (nextPath === window.location.pathname) return;
+    window.history.pushState(null, '', nextPath);
+    setRoute(next);
+    setMobileNavOpen(false);
+  }
 
-  // Sync Tailwind v4 dark class on <html>
+  useEffect(() => {
+    const onPop = () => {
+      setRoute(readRoute(window.location.pathname));
+      setMobileNavOpen(false);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    if (path === previousPath.current) return;
+    previousPath.current = path;
+    main.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [path]);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
-  // Hydrate public Firestore data on startup
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [publicCases, points] = await Promise.all([
-          loadPublicCasesFromFirestore(),
-          loadCollectionPointsFromFirestore(),
-        ]);
-        if (cancelled) return;
-        setCases((prev) => mergeById(publicCases, prev));
-        setCollectionPoints(points);
-      } catch (err) {
-        console.warn('Initial Firestore public sync notice:', err);
-      } finally {
-        if (!cancelled) setLoadingWorkspace(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
-  // Firebase Auth listener, Admin role check, and user-scoped Firestore hydration
   useEffect(() => {
+    if (!caseId || listedCase || !authReady) return;
     let active = true;
-    let requestId = 0;
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      const uid = user?.uid;
-      if (!active || auth.currentUser?.uid !== uid) return;
-      const currentRequest = ++requestId;
-      const isCurrent = () =>
-        active && currentRequest === requestId && auth.currentUser?.uid === uid;
+    void import('./services/firestoreSync.ts')
+      .then((firestore) => firestore.loadCaseFromFirestore(caseId))
+      .then((item) => { if (active) setLookup({ key: caseKey, item }); })
+      .catch(() => { if (active) setLookup({ key: caseKey }); });
+    return () => { active = false; };
+  }, [authReady, caseId, caseKey, listedCase]);
 
-      if (activeUserUid.current !== uid) {
-        activeUserUid.current = uid;
-        setIsAdmin(false);
-        setCases((prev) => prev.filter((item) => item.visibility === 'public'));
-        setAgentLogs([]);
-        setMatches([]);
-        setHandoffs([]);
-        setNotifications([]);
-        setAuditLogs([]);
-        setLeaderboard([]);
-      }
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) return;
-
-      try {
-        await syncUserProfileToFirestore(user, lang).catch((err) => {
-          console.warn('Firestore profile sync notice:', err);
-        });
-        if (!isCurrent()) return;
-
-        const [adminStatus, userCases, userMatches, userHandoffs, userNotifs, board] =
-          await Promise.all([
-            checkIsUserAdmin(user),
-            loadUserCasesFromFirestore(user.uid),
-            loadUserMatchesFromFirestore(user.uid),
-            loadUserHandoffsFromFirestore(user.uid),
-            loadUserNotificationsFromFirestore(user.uid),
-            loadLeaderboardFromFirestore(),
-          ]);
-        if (!isCurrent()) return;
-
-        setIsAdmin(adminStatus);
-        if (userCases.length > 0) {
-          setCases((prev) => mergeById(userCases, prev));
-        }
-        setMatches(userMatches);
-        setHandoffs(userHandoffs.map((handoff) => {
-          const match = userMatches.find((item) => item.id === handoff.matchId);
-          if (!match) return handoff;
-          return {
-            ...handoff,
-            lostCaseId: handoff.lostCaseId || match.lostCaseId,
-            foundCaseId: handoff.foundCaseId || match.foundCaseId,
-          };
-        }));
-        setNotifications(userNotifs);
-        if (board.length > 0) setLeaderboard(board);
-
-        // Admin-only audit log hydration (never fetched for non-admin accounts)
-        if (adminStatus) {
-          const [firestoreLogs, serverLogsResp] = await Promise.all([
-            loadAdminAuditLogsFromFirestore(),
-            agentApi.getAdminAuditLogs().catch(() => ({ auditLogs: [] as AuditLogEntry[] })),
-          ]);
-          if (!isCurrent()) return;
-          const serverMapped: AuditLogEntry[] = (serverLogsResp.auditLogs || []).map((l) => ({
-            id: l.id,
-            actorUid: l.actorUid,
-            actorLabel: l.actorLabel,
-            eventType: l.eventType,
-            severity: l.severity,
-            detail: l.detail,
-            caseId: l.caseId,
-            createdAt: l.createdAt,
-          }));
-          setAuditLogs(mergeById([...serverMapped, ...firestoreLogs], []));
-        } else {
-          setAuditLogs([]);
-        }
-      } catch (err) {
-        console.warn('Firestore user sync notice:', err);
-      }
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [lang]);
-
-  // Lazy-load Detective's Notebook logs when inspecting a case
   useEffect(() => {
-    if (route.view !== 'case_detail') return;
-    const uid = firebaseUser?.uid;
-    let cancelled = false;
-    void loadAgentLogsForCaseFromFirestore(route.caseId).then((steps) => {
-      if (!cancelled && auth.currentUser?.uid === uid && steps.length > 0) {
-        setAgentLogs((prev) => mergeById(steps, prev));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [route, firebaseUser?.uid]);
+    if (!caseId || !uid) return;
+    let active = true;
+    void import('./services/firestoreSync.ts')
+      .then((firestore) => firestore.loadAgentLogsForCaseFromFirestore(caseId))
+      .then((steps) => { if (active) setNotebook({ key: caseKey, steps }); })
+      .catch(() => { if (active) setNotebook({ key: caseKey, steps: [] }); });
+    return () => { active = false; };
+  }, [caseId, caseKey, uid]);
 
-  const currentUid = firebaseUser?.uid || '';
-  const currentName = firebaseUser?.displayName || firebaseUser?.email || 'Guest';
+  useEffect(() => {
+    if (route.view !== 'admin' || !isAdmin) return;
+    let active = true;
+    void agentApi.getAdminAuditLogs()
+      .then(({ auditLogs: records }) => { if (active) setAuditLogs(records); })
+      .catch(() => { if (active) setToast('Could not load the audit history.'); });
+    return () => { active = false; };
+  }, [route.view, isAdmin, uid]);
 
-  const currentProfile: UserProfile = leaderboard.find((u) => u.uid === currentUid) || {
-    uid: currentUid || 'guest',
-    displayName: currentName,
-    email: firebaseUser?.email || undefined,
-    language: lang,
-    karma: 0,
-    badges: [],
-    itemsReturned: 0,
-    trustScore: 100,
-    isAdmin,
-    createdAt: new Date().toISOString(),
-  };
+  useEffect(() => {
+    if (route.view !== 'impact' || !uid) return;
+    let active = true;
+    void import('./services/firestoreSync.ts')
+      .then((firestore) => firestore.loadLeaderboardFromFirestore())
+      .then((items) => { if (active) setLeaderboard(items); })
+      .catch(() => { if (active) setLeaderboard([]); });
+    return () => { active = false; };
+  }, [route.view, uid]);
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
-
-  const handleSignIn = async () => {
+  async function signIn() {
     try {
-      await signInWithGoogle();
-      showToast('Signed in with Google.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Sign-in cancelled.');
+      const firebase = await import('./lib/firebase.ts');
+      await firebase.signInWithGoogle();
+    } catch (error) {
+      setToast(errorText(error, 'Could not complete sign-in.'));
     }
-  };
+  }
 
-  const handleSignOut = async () => {
-    await signOutUser();
-    if (route.view === 'admin') {
-      setRoute({ view: 'landing' });
-    }
-    showToast('Signed out.');
-  };
-
-  // Admin-only database bootstrap tool (persists real starter collection points & sample cases to Firestore)
-  const handleAdminSeedSampleData = async () => {
-    if (!firebaseUser || !isAdmin) {
-      showToast('Administrator privileges required.');
-      return;
-    }
-    setSeeding(true);
+  async function signOut() {
     try {
-      for (const cp of SEED_COLLECTION_POINTS) {
-        await saveCollectionPointToFirestore(cp);
-      }
-      const starterCases: CaseFile[] = SEED_CASES.slice(0, 8).map((c) => ({
-        ...c,
-        ownerUid: firebaseUser.uid,
-        status: 'open',
-        imageUrls: c.sensitiveFlag ? [] : c.imageUrls,
-      }));
-      for (const c of starterCases) {
-        await saveCaseToFirestore(c);
-      }
-      setCollectionPoints((prev) => mergeById(SEED_COLLECTION_POINTS, prev));
-      setCases((prev) => mergeById(starterCases, prev));
-      showToast(
-        `Seeded ${SEED_COLLECTION_POINTS.length} collection points and ${starterCases.length} starter cases to Firestore.`
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to seed starter data.');
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const appendLog = (step: AgentLogStep) => {
-    setAgentLogs((prev) => mergeById([step], prev));
-    if (firebaseUser) {
-      void saveAgentStepToFirestore(step).catch(() => {});
-    }
-  };
-
-  // Run multi-signal Stakeout match scan via Gemini server pipeline
-  const runStakeoutForCase = async (sourceCase: CaseFile) => {
-    const user = firebaseUser;
-    if (!user || auth.currentUser?.uid !== user.uid) return;
-
-    const oppositeType: CaseType = sourceCase.type === 'lost' ? 'found' : 'lost';
-    const candidates = cases
-      .filter((c) => c.type === oppositeType && c.status !== 'closed' && c.status !== 'expired')
-      .slice(0, 10);
-
-    if (candidates.length === 0) {
-      showToast('Stakeout active — no opposite-type open candidates yet.');
-      return;
-    }
-
-    try {
-      const resp = await agentApi.findMatches(sourceCase, candidates);
-      if (auth.currentUser?.uid !== user.uid) return;
-      if (resp.matches.length === 0) {
-        appendLog({
-          id: `log-${Date.now().toString(36)}`,
-          caseId: sourceCase.id,
-          caseOwnerUid: sourceCase.ownerUid,
-          stepType: 'stakeout',
-          title: 'Stakeout Rescan Complete — Still Watching',
-          detail: `Scanned ${candidates.length} open ${oppositeType} reports. No candidate crossed the 50% threshold yet; watch remains armed.`,
-          confidence: 88,
-          evidence: [`Candidates inspected: ${candidates.length}`],
-          modelUsed: 'gemini-4-hydrogen + gemini-4-carbon',
-          createdAt: new Date().toISOString(),
-        });
-        showToast('Stakeout scan complete — watch stays active.');
-        return;
-      }
-
-      const newMatches: CaseMatch[] = resp.matches.map((m) => ({
-        id: `match-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        lostCaseId: m.lostCaseId,
-        foundCaseId: m.foundCaseId,
-        lostOwnerUid: m.lostOwnerUid === 'self' ? currentUid : m.lostOwnerUid,
-        foundOwnerUid: m.foundOwnerUid === 'self' ? currentUid : m.foundOwnerUid,
-        scores: m.scores,
-        explanation: m.explanation,
-        plausibilityNote: m.plausibilityNote,
-        tier: m.tier,
-        status: 'suggested',
-        createdAt: new Date().toISOString(),
-      }));
-
-      setMatches((prev) => {
-        const filtered = prev.filter(
-          (existing) =>
-            !newMatches.some(
-              (nm) => nm.lostCaseId === existing.lostCaseId && nm.foundCaseId === existing.foundCaseId
-            )
-        );
-        return [...newMatches, ...filtered];
-      });
-
-      const best = newMatches[0];
-      const topMeta = resp.matches[0];
-
-      if (best.tier === 'match' && sourceCase.status === 'open') {
-        setCases((prev) =>
-          prev.map((c) => (c.id === sourceCase.id ? { ...c, status: 'matched' } : c))
-        );
-        if (firebaseUser) {
-          void updateCaseStatusInFirestore(sourceCase.id, 'matched').catch(() => {});
-        }
-      }
-
-      appendLog({
-        id: `log-m-${Date.now().toString(36)}`,
-        caseId: sourceCase.id,
-        caseOwnerUid: sourceCase.ownerUid,
-        stepType: 'match',
-        title: `Evidence Board Updated · Best Match ${best.scores.overall}%`,
-        detail: `${best.explanation} ${best.plausibilityNote}`,
-        confidence: best.scores.overall,
-        evidence: topMeta.evidenceBullets.length
-          ? topMeta.evidenceBullets
-          : [`Distance: ${topMeta.distanceMeters}m`, `Tier: ${best.tier}`],
-        modelUsed: topMeta.modelUsed,
-        createdAt: new Date().toISOString(),
-      });
-
-      if (best.tier === 'match' && firebaseUser) {
-        playMatchPing(soundEnabled);
-        const notif: AppNotification = {
-          id: `notif-${Date.now().toString(36)}`,
-          uid: firebaseUser.uid,
-          title: `Match Found (${best.scores.overall}%) for ${sourceCase.caseNumber}`,
-          body: best.plausibilityNote || best.explanation.slice(0, 140),
-          caseId: sourceCase.id,
-          matchId: best.id,
-          read: false,
-          createdAt: new Date().toISOString(),
-        };
-        setNotifications((prev) => [notif, ...prev]);
-        void saveNotificationToFirestore(notif).catch(() => {});
-      }
-
-      if (firebaseUser) {
-        for (const m of newMatches) {
-          void saveMatchToFirestore(m).catch(() => {});
-        }
-      }
-
-      showToast(`Detective Foundly found ${newMatches.length} candidate match(es)!`);
-    } catch (err) {
-      if (auth.currentUser?.uid === user.uid) {
-        showToast(err instanceof Error ? err.message : 'Match scan encountered an API error.');
-      }
-    }
-  };
-
-  // Report submission handler
-  const handleCaseCreated = async (
-    newCase: CaseFile,
-    intakeSummary: {
-      modelUsed: string;
-      confidence: number;
-      secretVaultCount: number;
-      embeddingDimensions: number;
-      sensitiveRegionCount: number;
-    }
-  ) => {
-    if (!firebaseUser || auth.currentUser?.uid !== newCase.ownerUid) {
-      throw new Error('Sign in again before submitting your report.');
-    }
-    try {
-      await saveCaseToFirestore(newCase);
+      const firebase = await import('./lib/firebase.ts');
+      await firebase.signOutUser();
+      setDrawerOpen(false);
+      setLookup(undefined);
+      setNotebook(undefined);
+      setAuditLogs([]);
+      setLeaderboard([]);
+      setPreventionTips([]);
+      if (path === '/admin') navigate({ view: 'landing' });
+      setToast('Signed out.');
     } catch {
-      throw new Error('Could not save your case. Your report is still here, so you can try again.');
+      setToast('Could not sign out. Please try again.');
     }
-    if (auth.currentUser?.uid !== newCase.ownerUid) return;
+  }
 
-    setCases((prev) => [newCase, ...prev.filter((item) => item.id !== newCase.id)]);
-
-    appendLog({
-      id: `log-in-${Date.now().toString(36)}`,
-      caseId: newCase.id,
-      caseOwnerUid: newCase.ownerUid,
-      stepType: newCase.sensitiveFlag ? 'privacy' : 'intake',
-      title: `Detective Foundly Opened ${newCase.caseNumber}`,
-      detail: `Indexed ${newCase.category} (${newCase.colors.join(', ')}, ${newCase.brand}). Locked ${intakeSummary.secretVaultCount} secret verification trait(s) in server vault. Generated ${intakeSummary.embeddingDimensions}-dim semantic vector.`,
-      confidence: intakeSummary.confidence,
-      evidence: [
-        `Public caption: ${newCase.publicAttributes.aiCaption || newCase.title}`,
-        newCase.sensitiveFlag
-          ? 'Privacy Guard: Public photos withheld'
-          : 'Privacy Guard: Clear',
-      ],
-      modelUsed: intakeSummary.modelUsed,
-      createdAt: new Date().toISOString(),
-    });
-
-    if (newCase.sensitiveFlag && isAdmin) {
-      const entry: AuditLogEntry = {
-        id: `audit-${Date.now().toString(36)}`,
-        actorUid: 'system-privacy',
-        actorLabel: 'Privacy Guard Vision',
-        eventType: 'SENSITIVE_ITEM_MASKED',
-        severity: 'medium',
-        detail: `Withheld public photos for flagged case ${newCase.caseNumber} (${newCase.title}).`,
-        caseId: newCase.id,
-        createdAt: new Date().toISOString(),
-      };
-      setAuditLogs((prev) => [entry, ...prev]);
-      void saveAdminAuditLogToFirestore(entry).catch(() => {});
-    }
-
-    setRoute((currentRoute) =>
-      currentRoute === route ? { view: 'case_detail', caseId: newCase.id } : currentRoute
-    );
-    showToast(`Detective Foundly opened ${newCase.caseNumber} and launched Stakeout scan.`);
-    void runStakeoutForCase(newCase);
-  };
-
-  // Verification passed -> create Safe Handoff
-  const handleVerificationPassed = ({
-    match,
-    score,
-    suspicion,
-    qrToken,
-    pin,
-  }: {
-    match: CaseMatch;
-    score: number;
-    suspicion: number;
-    qrToken: string;
-    pin: string;
-  }) => {
-    const user = firebaseUser;
-    if (!user || auth.currentUser?.uid !== user.uid) return;
-
-    const foundCase = cases.find((c) => c.id === match.foundCaseId);
-    const chosenPoint =
-      collectionPoints.find((cp) => cp.id === foundCase?.holdingLocation) || collectionPoints[0];
-
-    const newHandoff: HandoffRecord = {
-      id: `handoff-${Date.now().toString(36)}`,
-      matchId: match.id,
-      lostCaseId: match.lostCaseId,
-      foundCaseId: match.foundCaseId,
-      ownerUid: match.lostOwnerUid,
-      finderUid: match.foundOwnerUid,
-      meetupSuggestion: chosenPoint
-        ? `${chosenPoint.name} — ${chosenPoint.address} (${chosenPoint.hours})`
-        : 'Central Campus Security Desk (24/7 CCTV Lobby)',
-      collectionPointId: chosenPoint?.id,
-      qrToken,
-      pin,
-      confirmedByOwner: false,
-      confirmedByFinder: false,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-    };
-
-    setHandoffs((prev) => [newHandoff, ...prev]);
-    setMatches((prev) =>
-      prev.map((m) => (m.id === match.id ? { ...m, status: 'verified' } : m))
-    );
-    setCases((prev) =>
-      prev.map((c) =>
-        c.id === match.lostCaseId || c.id === match.foundCaseId
-          ? { ...c, status: 'handoff' }
-          : c
-      )
-    );
-
-    appendLog({
-      id: `log-ver-${Date.now().toString(36)}`,
-      caseId: match.lostCaseId,
-      caseOwnerUid: match.lostOwnerUid,
-      stepType: 'interrogate',
-      title: `Ownership Verified (${score}% · Suspicion ${suspicion}%)`,
-      detail: `Dynamic interrogation passed. Generated one-time Safe Handoff QR token and 6-digit PIN at ${chosenPoint?.name || 'Verified Collection Point'}.`,
-      confidence: score,
-      evidence: ['PIN Issued', `Safe Point: ${chosenPoint?.name || 'Campus Security'}`],
-      modelUsed: 'gemini-4-neon',
-      createdAt: new Date().toISOString(),
-    });
-
-    void saveHandoffToFirestore(newHandoff).catch(() => {});
-    void updateCaseStatusInFirestore(match.lostCaseId, 'handoff').catch(() => {});
-
-    showToast('Verification passed! Safe Handoff QR and 6-digit PIN are ready.');
-    window.setTimeout(() => {
-      if (auth.currentUser?.uid === user.uid) {
-        setRoute((currentRoute) =>
-          currentRoute === route ? { view: 'handoff', handoffId: newHandoff.id } : currentRoute
-        );
-      }
-    }, 1100);
-  };
-
-  // Dual handoff confirmation is based on the latest saved state of both participants.
-  const handleConfirmHandoffSide = async (handoffId: string, side: 'owner' | 'finder') => {
-    const target = handoffs.find((h) => h.id === handoffId);
-    const user = firebaseUser;
-    if (!target || !user || auth.currentUser?.uid !== user.uid) return false;
-
-    if (side === 'owner' && user.uid !== target.ownerUid) {
-      showToast('Only the verified item owner can confirm receipt.');
-      return false;
-    }
-    if (side === 'finder' && user.uid !== target.finderUid) {
-      showToast('Only the finder can confirm handover.');
-      return false;
-    }
-
-    let updatedHandoff: HandoffRecord;
+  async function scanCase(item: CaseFile) {
     try {
-      updatedHandoff = await updateHandoffConfirmationInFirestore(target, side);
+      const result = await agentApi.findMatches(item.id);
+      if (currentUid.current !== uid) return;
+      workspace.rememberMatches(result.matches);
+      setToast(result.matches.length
+        ? 'Potential matches updated.'
+        : 'No new match found. Eligible incoming reports are checked automatically.');
+    } catch (error) {
+      if (currentUid.current === uid) setToast(errorText(error, 'Could not check for matches.'));
+    }
+  }
+
+  async function dismissMatch(matchId: string) {
+    try {
+      const { match } = await agentApi.dismissMatch(matchId);
+      if (currentUid.current !== uid) return;
+      workspace.rememberMatches([match]);
+      setToast('Match dismissed.');
+    } catch (error) {
+      if (currentUid.current === uid) setToast(errorText(error, 'Could not dismiss the match.'));
+    }
+  }
+
+  async function markRead(ids: string[]) {
+    try {
+      const firestore = await import('./services/firestoreSync.ts');
+      await firestore.markNotificationsReadInFirestore(ids);
     } catch {
-      if (auth.currentUser?.uid === user.uid) {
-        showToast('Unable to save handoff confirmation. Please try again.');
-      }
-      return false;
+      if (currentUid.current === uid) setToast('Could not update notifications.');
     }
-    if (auth.currentUser?.uid !== user.uid) return false;
-    setHandoffs((prev) => prev.map((h) => (h.id === handoffId ? updatedHandoff : h)));
+  }
 
-    if (updatedHandoff.status === 'cancelled') {
-      showToast('This handoff has been cancelled.');
-      return false;
-    }
-    if (updatedHandoff.status === 'completed') {
-      setMatches((mPrev) =>
-        mPrev.map((m) => (m.id === target.matchId ? { ...m, status: 'completed' } : m))
-      );
-      const caseIds = [
-        isAdmin || user.uid === updatedHandoff.ownerUid ? updatedHandoff.lostCaseId : '',
-        isAdmin || user.uid === updatedHandoff.finderUid ? updatedHandoff.foundCaseId : '',
-      ];
-      for (const caseId of caseIds) {
-        if (!caseId) continue;
-        void updateCaseStatusInFirestore(caseId, 'closed').then(() => {
-          if (auth.currentUser?.uid === user.uid) {
-            setCases((prev) =>
-              prev.map((item) => item.id === caseId ? { ...item, status: 'closed' } : item)
-            );
-          }
-        }).catch(() => {});
-      }
-      showToast('Both sides confirmed the handoff.');
-      return true;
-    }
-    showToast(
-      side === 'owner'
-        ? 'Owner receipt confirmed — waiting for finder confirmation.'
-        : 'Finder handover confirmed — waiting for owner confirmation.'
-    );
-    return false;
+  const unreadCount = notifications.filter((item) => !item.read).length;
+  const profile: UserProfile = {
+    uid, displayName: user?.displayName || 'Foundly member', email: user?.email || undefined,
+    photoURL: user?.photoURL || undefined, language: lang, karma: 0, itemsReturned: 0,
+    trustScore: 100, badges: [], isAdmin, createdAt: user?.metadata.creationTime || '',
   };
-
-  // Admin tab is strictly hidden from non-admins
-  const navItems: Array<{
-    id: 'cases' | 'browse' | 'impact' | 'points' | 'admin';
-    label: string;
-  }> = [
-    { id: 'cases', label: t(lang, 'navCases') },
-    { id: 'browse', label: t(lang, 'navBrowse') },
-    { id: 'impact', label: t(lang, 'navImpact') },
-    { id: 'points', label: t(lang, 'navPoints') },
-    ...(isAdmin ? [{ id: 'admin' as const, label: t(lang, 'navAdmin') }] : []),
+  const nav: Array<{ view: 'cases' | 'browse' | 'impact' | 'points' | 'admin'; label: string }> = [
+    { view: 'cases', label: t(lang, 'navCases') },
+    { view: 'browse', label: t(lang, 'navBrowse') },
+    { view: 'impact', label: t(lang, 'navImpact') },
+    { view: 'points', label: t(lang, 'navPoints') },
   ];
+  if (isAdmin) nav.push({ view: 'admin', label: t(lang, 'navAdmin') });
 
-  const activeCase =
-    route.view === 'case_detail' ? cases.find((c) => c.id === route.caseId) : undefined;
-  const activeMatch =
-    route.view === 'verify' ? matches.find((m) => m.id === route.matchId) : undefined;
-  const activeHandoff =
-    route.view === 'handoff' ? handoffs.find((h) => h.id === route.handoffId) : undefined;
-  const verifyLostCase = activeMatch
-    ? cases.find((c) => c.id === activeMatch.lostCaseId)
-    : undefined;
-  const verifyFoundCase = activeMatch
-    ? cases.find((c) => c.id === activeMatch.foundCaseId)
-    : undefined;
-
-  const renderSignInGate = (title: string, subtitle: string) => (
-    <div className="mx-auto max-w-lg px-4 sm:px-6 py-20 text-center space-y-5">
-      <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500">
-        <Lock className="w-7 h-7" />
+  function renderSignInGate(title: string) {
+    return (
+      <div className="mx-auto max-w-lg px-5 py-20 text-center space-y-5">
+        <Lock aria-hidden="true" className="mx-auto h-8 w-8 text-amber-600 dark:text-amber-400" />
+        <h1 className="font-display text-2xl font-bold">{title}</h1>
+        <button type="button" onClick={() => void signIn()} className={primaryButton}>Sign in with Google</button>
       </div>
-      <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">{title}</h1>
-      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{subtitle}</p>
-      <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-        <button
-          type="button"
-          onClick={handleSignIn}
-          className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
-        >
-          Sign In with Google
-        </button>
-        <button
-          type="button"
-          onClick={() => setRoute({ view: 'browse' })}
-          className="rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
-        >
-          Browse Public Listings
+    );
+  }
+
+  function renderMissing(record: string) {
+    return (
+      <div className="mx-auto max-w-lg px-5 py-20 text-center space-y-5">
+        <h1 className="font-display text-2xl font-bold">{record} unavailable</h1>
+        <p>The record may have been removed or may belong to another account.</p>
+        <button type="button" className={primaryButton} onClick={() => navigate({ view: 'browse' })}>
+          Browse listings
         </button>
       </div>
-    </div>
-  );
+    );
+  }
 
-  const renderNotFoundState = (label: string) => (
-    <div className="mx-auto max-w-lg px-4 sm:px-6 py-20 text-center space-y-4">
-      <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-        {label} Not Found
-      </h1>
-      <p className="text-sm text-slate-600 dark:text-slate-400">
-        This record may have been closed, removed, or belongs to another account.
-      </p>
-      <button
-        type="button"
-        onClick={() => setRoute({ view: 'browse' })}
-        className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
-      >
-        Browse Active Listings
-      </button>
-    </div>
-  );
+  const loading = <p role="status" className="p-6">Loading…</p>;
+  const signedIn = (title: string, content: ReactNode) =>
+    !authReady ? loading : user ? content : renderSignInGate(title);
+
+  function renderPage() {
+    switch (route.view) {
+      case 'landing':
+        return <LandingView
+          lang={lang} cases={workspace.publicCases} matches={matches} loading={workspace.loadingPublic}
+          onStartReport={(type) => navigate({ view: 'report', type })}
+          onStartJudgeMode={() => setJudgeModeOpen(true)}
+          onOpenCase={(id) => navigate({ view: 'case_detail', caseId: id })}
+          onNavigate={(view) => navigate({ view })}
+          onOpenPrivacy={() => setPrivacyOpen(true)}
+        />;
+      case 'report':
+        return signedIn('Sign in to file a report', <ReportWizard
+          key={uid + ':' + route.type} initialType={route.type} lang={lang} collectionPoints={points}
+          onCancel={() => navigate({ view: 'cases' })}
+          onSubmitComplete={(item) => {
+            if (currentUid.current !== item.ownerUid) return;
+            workspace.rememberCase(item);
+            if (window.location.pathname === path) navigate({ view: 'case_detail', caseId: item.id });
+            setToast('Report saved. Foundly checks it against eligible reports.');
+          }}
+        />);
+      case 'cases':
+        return signedIn('Sign in to view your cases', <MyCasesKanban
+          cases={workspace.myCases} matches={matches} currentUserUid={uid}
+          onOpenCase={(id) => navigate({ view: 'case_detail', caseId: id })}
+          onNewReport={(type) => navigate({ view: 'report', type })}
+        />);
+      case 'case_detail':
+        if (!activeCase) return !authReady || lookup?.key !== caseKey ? loading : renderMissing('Report');
+        return <CaseDetailView
+          key={caseKey} caseFile={activeCase} currentUid={uid} lang={lang} allCases={cases} matches={matches}
+          logs={notebook?.key === caseKey ? notebook.steps : []}
+          handoff={handoffs.find((item) => item.lostCaseId === activeCase.id || item.foundCaseId === activeCase.id)}
+          onBack={() => navigate({ view: user ? 'cases' : 'browse' })}
+          onRunStakeoutScan={scanCase}
+          onStartVerification={(match) => navigate({ view: 'verify', matchId: match.id })}
+          onRejectMatch={(id) => void dismissMatch(id)}
+          onOpenHandoff={(id) => navigate({ view: 'handoff', handoffId: id })}
+        />;
+      case 'verify': {
+        const match = matches.find((item) => item.id === route.matchId);
+        return signedIn('Sign in to verify ownership', <VerificationView
+          key={uid + ':' + route.matchId} matchId={route.matchId}
+          onBack={() => navigate(match ? { view: 'case_detail', caseId: match.lostCaseId } : { view: 'cases' })}
+          onVerificationPassed={(handoff) => {
+            if (currentUid.current !== uid || window.location.pathname !== path) return;
+            navigate({ view: 'handoff', handoffId: handoff.id });
+          }}
+        />);
+      }
+      case 'handoff': {
+        const summary = handoffs.find((item) => item.id === route.handoffId);
+        return signedIn('Sign in to access your handoff', <HandoffView
+          key={uid + ':' + route.handoffId} handoffId={route.handoffId} currentUid={uid}
+          summary={summary} points={points}
+          onBack={() => navigate({ view: 'cases' })}
+        />);
+      }
+      case 'browse':
+        return <BrowseGalleryView cases={workspace.publicCases}
+          onOpenCase={(id) => navigate({ view: 'case_detail', caseId: id })} />;
+      case 'impact':
+        return <ImpactDashboardView cases={workspace.publicCases} leaderboard={uid ? leaderboard : []}
+          preventionTips={preventionTips} canRequestTips={Boolean(user?.emailVerified)}
+          onUpdateTips={(tips) => {
+            if (currentUid.current === uid) setPreventionTips(tips);
+          }} />;
+      case 'points':
+        return <CollectionPointsView points={points} isAdmin={isAdmin}
+          onAddPoint={async (point) => {
+            try {
+              const firestore = await import('./services/firestoreSync.ts');
+              await firestore.saveCollectionPointToFirestore(point);
+              if (currentUid.current !== uid) return;
+              workspace.setPoints((items) => mergeById(items, [point]));
+              setToast('Collection point added.');
+            } catch {
+              if (currentUid.current === uid) setToast('Could not save the collection point.');
+            }
+          }} />;
+      case 'admin':
+        return <AdminPanelView isAdmin={isAdmin} isSignedIn={Boolean(user)}
+          cases={workspace.publicCases} auditLogs={isAdmin ? auditLogs : []}
+          onSignIn={() => void signIn()} onReturnHome={() => navigate({ view: 'landing' })}
+          onArchiveCase={async (id) => {
+            try {
+              const { case: item } = await agentApi.archiveCase(id);
+              if (currentUid.current !== uid) return;
+              workspace.rememberCase(item);
+              setToast('Report archived.');
+              const { auditLogs: records } = await agentApi.getAdminAuditLogs();
+              if (currentUid.current === uid) setAuditLogs(records);
+            } catch (error) {
+              if (currentUid.current === uid) setToast(errorText(error, 'Could not update the report.'));
+            }
+          }}
+          onOpenCase={(id) => navigate({ view: 'case_detail', caseId: id })} />;
+    }
+  }
+
+  const navigationButtons = nav.map((item) => (
+    <button key={item.view} type="button" onClick={() => navigate({ view: item.view })} lang={lang}
+      aria-current={route.view === item.view ? 'page' : undefined}
+      className={'whitespace-nowrap border-b-2 px-1 py-1 ' + (route.view === item.view
+        ? 'border-amber-500 font-semibold' : 'border-transparent hover:border-slate-500')}>
+      {item.label}
+    </button>
+  ));
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0B1020] text-slate-900 dark:text-slate-100 noir-grain transition-colors duration-200 flex flex-col">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-[#0B1020]/85 glass-panel">
-        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
-          {/* Zone 1: Clean single-element brand wordmark */}
-          <button
-            type="button"
-            onClick={() => setRoute({ view: 'landing' })}
-            className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0B1020] text-slate-900 dark:text-slate-100 noir-grain flex flex-col">
+      <a href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:rounded focus:bg-amber-400 focus:p-3 focus:text-slate-950"
+        onClick={(event) => { event.preventDefault(); main.current?.focus(); }}>
+        Skip to main content
+      </a>
+      <header className="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1020]/95 glass-panel">
+        <div className="mx-auto max-w-[1440px] min-h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
+          <button type="button" onClick={() => navigate({ view: 'landing' })} lang={lang}
+            className="font-display text-lg sm:text-xl font-bold tracking-tight shrink-0">
             {t(lang, 'brand')}
           </button>
-
-          {/* Zone 2: Concise single-line text nav links (Admin only rendered for verified admins) */}
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
-            {navItems.map((item) => {
-              const active = route.view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setRoute({ view: item.id })}
-                  className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 border-b-2 ${
-                    active
-                      ? 'border-amber-500 text-slate-900 dark:text-white font-semibold'
-                      : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm">
+            {navigationButtons}
           </nav>
-
-          {/* Zone 3: Primary Action + Compact Account/Alerts Trigger */}
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setRoute({ view: 'report', type: 'lost' })}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {t(lang, 'reportItem')}
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button type="button" onClick={() => navigate({ view: 'report', type: 'lost' })}
+              lang={lang} className={primaryButton + ' inline-flex items-center gap-1 px-2 sm:px-4 text-xs'}>
+              <Plus aria-hidden="true" className="h-4 w-4 hidden sm:block" />{t(lang, 'reportItem')}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="relative rounded-lg border border-slate-200 dark:border-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:border-amber-500 transition-colors cursor-pointer"
-              aria-label="Open profile, notifications, and settings"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-[10px] font-mono font-bold text-slate-950 flex items-center justify-center">
-                  {unreadCount}
-                </span>
-              )}
+            <button type="button" className={compactButton + ' relative'} onClick={() => setDrawerOpen(true)}
+              aria-label={unreadCount ? 'Open profile, notifications, and settings (' + unreadCount + ' unread)' : 'Open profile, notifications, and settings'}
+              aria-haspopup="dialog">
+              <Bell aria-hidden="true" className="h-4 w-4" />
+              {unreadCount > 0 && <span aria-hidden="true" className="absolute -top-1 -right-1 min-w-4 rounded-full bg-amber-500 text-xs text-slate-950">{unreadCount}</span>}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              className="md:hidden rounded-lg border border-slate-200 dark:border-slate-800 p-2 text-slate-600 dark:text-slate-300 cursor-pointer"
-              aria-label="Toggle navigation menu"
-            >
-              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            <button type="button" className={compactButton + ' md:hidden'}
+              aria-label="Toggle navigation menu" aria-expanded={mobileNavOpen} aria-controls="mobile-navigation"
+              onClick={() => setMobileNavOpen((open) => !open)}>
+              {mobileNavOpen ? <X aria-hidden="true" className="h-4 w-4" /> : <Menu aria-hidden="true" className="h-4 w-4" />}
             </button>
           </div>
         </div>
-
-        {/* Mobile Nav Drawer */}
-        {mobileNavOpen && (
-          <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E1529] px-4 py-3 flex flex-wrap gap-2">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setRoute({ view: item.id });
-                  setMobileNavOpen(false);
-                }}
-                className={`rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer ${
-                  route.view === item.id
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <nav id="mobile-navigation" aria-label="Mobile navigation" hidden={!mobileNavOpen}
+          className="md:hidden border-t border-slate-200 dark:border-slate-700 px-3 py-2 text-sm space-x-2">
+          {navigationButtons}
+        </nav>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1">
-        {route.view === 'landing' && (
-          <LandingView
-            lang={lang}
-            cases={cases}
-            matches={matches}
-            loading={loadingWorkspace}
-            onStartReport={(type) => setRoute({ view: 'report', type })}
-            onStartJudgeMode={() => setJudgeModeOpen(true)}
-            onOpenCase={(caseId) => setRoute({ view: 'case_detail', caseId })}
-            onNavigate={(tab) => setRoute({ view: tab })}
-            onOpenPrivacy={() => setPrivacyOpen(true)}
-          />
-        )}
-
-        {route.view === 'report' &&
-          (firebaseUser ? (
-            <ReportWizard
-              key={`${firebaseUser.uid}:${route.type}`}
-              initialType={route.type}
-              lang={lang}
-              collectionPoints={collectionPoints}
-              onCancel={() => setRoute({ view: 'cases' })}
-              onSubmitComplete={handleCaseCreated}
-              currentUserUid={firebaseUser.uid}
-              currentUserName={currentName}
-            />
-          ) : (
-            renderSignInGate(
-              'Sign In to File a Case Report',
-              'Google Sign-In protects the Secret-Detail Vault, links your Stakeout alerts, and enables verified ownership handoffs.'
-            )
-          ))}
-
-        {route.view === 'cases' &&
-          (firebaseUser ? (
-            <MyCasesKanban
-              cases={cases}
-              matches={matches}
-              currentUserUid={firebaseUser.uid}
-              onOpenCase={(caseId) => setRoute({ view: 'case_detail', caseId })}
-              onNewReport={(type) => setRoute({ view: 'report', type })}
-            />
-          ) : (
-            renderSignInGate(
-              'Sign In to View Your Case Board',
-              'Access your lost and found reports, active Stakeout alerts, and Safe Handoff PINs across devices.'
-            )
-          ))}
-
-        {route.view === 'case_detail' &&
-          (activeCase ? (
-            <CaseDetailView
-              caseFile={activeCase}
-              allCases={cases}
-              matches={matches}
-              logs={agentLogs}
-              handoff={handoffs.find(
-                (h) => h.lostCaseId === activeCase.id || h.foundCaseId === activeCase.id
-              )}
-              lang={lang}
-              onBack={() => setRoute({ view: firebaseUser ? 'cases' : 'browse' })}
-              onRunStakeoutScan={async (c) => {
-                if (!firebaseUser) {
-                  showToast('Sign in with Google to run an AI Stakeout scan.');
-                  return;
-                }
-                await runStakeoutForCase(c);
-              }}
-              onStartVerification={(match) => {
-                if (!firebaseUser) {
-                  showToast('Sign in with Google to verify ownership.');
-                  return;
-                }
-                setCases((prev) =>
-                  prev.map((c) => (c.id === match.lostCaseId ? { ...c, status: 'verifying' } : c))
-                );
-                void updateCaseStatusInFirestore(match.lostCaseId, 'verifying').catch(() => {});
-                void updateMatchStatusInFirestore(match.id, 'verifying').catch(() => {});
-                setRoute({ view: 'verify', matchId: match.id });
-              }}
-              onRejectMatch={(matchId) => {
-                setMatches((prev) =>
-                  prev.map((m) => (m.id === matchId ? { ...m, status: 'rejected' } : m))
-                );
-                if (firebaseUser) {
-                  void updateMatchStatusInFirestore(matchId, 'rejected').catch(() => {});
-                }
-                showToast('Candidate dismissed — Detective Foundly will keep watching.');
-              }}
-              onKeepWatching={(caseId) => {
-                appendLog({
-                  id: `log-watch-${Date.now().toString(36)}`,
-                  caseId,
-                  caseOwnerUid: activeCase.ownerUid,
-                  stepType: 'stakeout',
-                  title: 'Standing Watch Extended',
-                  detail: 'Owner requested continued Stakeout monitoring for stronger incoming candidates.',
-                  confidence: 95,
-                  evidence: ['Auto-rescan active every 15 minutes'],
-                  createdAt: new Date().toISOString(),
-                });
-                showToast('Stakeout watch extended for this case.');
-              }}
-              onOpenHandoff={(h) => setRoute({ view: 'handoff', handoffId: h.id })}
-            />
-          ) : (
-            renderNotFoundState('Case File')
-          ))}
-
-        {route.view === 'verify' &&
-          (!firebaseUser
-            ? renderSignInGate(
-                'Sign In to Verify Ownership',
-                'Ownership interrogation is bound to your verified Google account to prevent impersonation and fraud.'
-              )
-            : activeMatch && verifyLostCase && verifyFoundCase
-              ? (
-                  <VerificationView
-                    key={`${firebaseUser.uid}:${activeMatch.id}`}
-                    match={activeMatch}
-                    lostCase={verifyLostCase}
-                    foundCase={verifyFoundCase}
-                    onBack={() => setRoute({ view: 'case_detail', caseId: activeMatch.lostCaseId })}
-                    onVerificationPassed={handleVerificationPassed}
-                    onFraudEvent={(detail, severity) => {
-                      if (isAdmin && auth.currentUser?.uid === firebaseUser.uid) {
-                        setAuditLogs((prev) => [
-                          {
-                            id: `audit-f-${Date.now().toString(36)}`,
-                            actorUid: firebaseUser.uid,
-                            actorLabel: currentName,
-                            eventType: severity === 'high' ? 'FRAUD_LOCKOUT_24H' : 'VERIFICATION_FAILED',
-                            severity,
-                            detail,
-                            caseId: activeMatch.foundCaseId,
-                            createdAt: new Date().toISOString(),
-                          },
-                          ...prev,
-                        ]);
-                      }
-                    }}
-                  />
-                )
-              : renderNotFoundState('Verification Session'))}
-
-        {route.view === 'handoff' &&
-          (!firebaseUser
-            ? renderSignInGate(
-                'Sign In to Access Safe Handoff',
-                'One-time QR codes, 6-digit handover PINs, and dual confirmations are accessible only to verified participants.'
-              )
-            : activeHandoff
-              ? (
-                  <HandoffView
-                    handoff={activeHandoff}
-                    currentUid={firebaseUser.uid}
-                    lostCase={cases.find((c) => c.id === activeHandoff.lostCaseId)}
-                    foundCase={cases.find((c) => c.id === activeHandoff.foundCaseId)}
-                    collectionPoint={collectionPoints.find((cp) => cp.id === activeHandoff.collectionPointId)}
-                    onBack={() => setRoute(activeHandoff.lostCaseId
-                      ? { view: 'case_detail', caseId: activeHandoff.lostCaseId }
-                      : { view: 'cases' })}
-                    onConfirmSide={handleConfirmHandoffSide}
-                  />
-                )
-              : renderNotFoundState('Handoff Record'))}
-
-        {route.view === 'browse' && (
-          <BrowseGalleryView
-            cases={cases}
-            onOpenCase={(caseId) => setRoute({ view: 'case_detail', caseId })}
-          />
-        )}
-
-        {route.view === 'impact' && (
-          <ImpactDashboardView
-            cases={cases}
-            leaderboard={leaderboard}
-            preventionTips={preventionTips}
-            onUpdateTips={(tips) => {
-              setPreventionTips(tips);
-              showToast('Refreshed AI Prevention Tips with Gemini.');
-            }}
-          />
-        )}
-
-        {route.view === 'points' && (
-          <CollectionPointsView
-            points={collectionPoints}
-            isAdmin={isAdmin}
-            onAddPoint={async (point) => {
-              if (!firebaseUser || !isAdmin) {
-                showToast('Only verified administrators can add Collection Points.');
-                return;
-              }
-              setCollectionPoints((prev) => [point, ...prev]);
-              try {
-                await saveCollectionPointToFirestore(point);
-                showToast(`Added Collection Point: ${point.name}`);
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : 'Failed to save Collection Point.');
-              }
-            }}
-          />
-        )}
-
-        {route.view === 'admin' && (
-          <AdminPanelView
-            cases={cases}
-            auditLogs={auditLogs}
-            isAdmin={isAdmin}
-            isSignedIn={Boolean(firebaseUser)}
-            seeding={seeding}
-            onSignIn={handleSignIn}
-            onReturnHome={() => setRoute({ view: 'landing' })}
-            onSeedSampleData={handleAdminSeedSampleData}
-            onToggleSensitive={(caseId) => {
-              if (!isAdmin || !firebaseUser) return;
-              const target = cases.find((c) => c.id === caseId);
-              if (!target) return;
-              const nextFlag = !target.sensitiveFlag;
-              setCases((prev) =>
-                prev.map((c) =>
-                  c.id === caseId
-                    ? {
-                        ...c,
-                        sensitiveFlag: nextFlag,
-                        sensitiveReason: nextFlag
-                          ? 'A moderator hid the photos from the gallery.'
-                          : undefined,
-                      }
-                    : c
-                )
-              );
-              void updateCaseModerationInFirestore(caseId, { sensitiveFlag: nextFlag }).catch(() => {});
-              const entry: AuditLogEntry = {
-                id: `audit-mod-${Date.now().toString(36)}`,
-                actorUid: firebaseUser.uid,
-                actorLabel: currentName,
-                eventType: nextFlag ? 'ADMIN_SENSITIVE_MASKED' : 'ADMIN_SENSITIVE_CLEARED',
-                severity: 'medium',
-                detail: `${nextFlag ? 'Flagged' : 'Cleared the privacy flag for'} ${target.caseNumber} (${target.title}).`,
-                caseId,
-                createdAt: new Date().toISOString(),
-              };
-              setAuditLogs((prev) => [entry, ...prev]);
-              void saveAdminAuditLogToFirestore(entry).catch(() => {});
-              showToast('Updated the Privacy Guard flag.');
-            }}
-            onArchiveCase={(caseId) => {
-              if (!isAdmin || !firebaseUser) return;
-              const target = cases.find((c) => c.id === caseId);
-              setCases((prev) =>
-                prev.map((c) => (c.id === caseId ? { ...c, status: 'expired' } : c))
-              );
-              void updateCaseModerationInFirestore(caseId, { status: 'expired' }).catch(() => {});
-              const entry: AuditLogEntry = {
-                id: `audit-arc-${Date.now().toString(36)}`,
-                actorUid: firebaseUser.uid,
-                actorLabel: currentName,
-                eventType: 'ADMIN_CASE_ARCHIVED',
-                severity: 'low',
-                detail: `Archived ${target?.caseNumber || caseId} as expired.`,
-                caseId,
-                createdAt: new Date().toISOString(),
-              };
-              setAuditLogs((prev) => [entry, ...prev]);
-              void saveAdminAuditLogToFirestore(entry).catch(() => {});
-              showToast('Case archived as expired.');
-            }}
-            onOpenCase={(caseId) => setRoute({ view: 'case_detail', caseId })}
-          />
-        )}
+      <main id="main-content" tabIndex={-1} ref={main} className="flex-1 scroll-mt-20">
+        {workspace.publicError && <p role="status" className="px-5 py-2">Some public data could not be loaded.</p>}
+        {uid && workspace.accountError && <p role="status" className="px-5 py-2">Some workspace data could not be synchronized.</p>}
+        <Suspense fallback={loading}>{renderPage()}</Suspense>
       </main>
 
-      {/* Interactive Walkthrough Overlay */}
-      {judgeModeOpen && (
-        <JudgeModeOverlay
-          soundEnabled={soundEnabled}
-          onClose={() => setJudgeModeOpen(false)}
-          onInspectRealCase={(caseId) => {
-            const exists = cases.some((c) => c.id === caseId);
-            setRoute(exists ? { view: 'case_detail', caseId } : { view: 'browse' });
+      <Suspense fallback={null}>
+        {judgeModeOpen && <JudgeModeOverlay soundEnabled={soundEnabled} onClose={() => setJudgeModeOpen(false)}
+          onInspectRealCase={(id) => navigate(workspace.publicCases.some((item) => item.id === id)
+            ? { view: 'case_detail', caseId: id } : { view: 'browse' })} />}
+        {drawerOpen && <WorkspaceDrawer
+          open onClose={() => setDrawerOpen(false)} firebaseUser={user} profile={profile}
+          notifications={notifications} darkMode={darkMode} soundEnabled={soundEnabled} lang={lang}
+          onToggleDarkMode={() => setDarkMode((value) => !value)}
+          onToggleSound={() => setSoundEnabled((value) => !value)} onChangeLang={setLang}
+          onSignIn={() => void signIn()} onSignOut={() => void signOut()}
+          onSelectNotification={(item) => {
+            if (!item.read) void markRead([item.id]);
+            setDrawerOpen(false);
+            if (item.handoffId) navigate({ view: 'handoff', handoffId: item.handoffId });
+            else if (item.caseId) navigate({ view: 'case_detail', caseId: item.caseId });
           }}
-        />
-      )}
+          onMarkAllRead={() => void markRead(notifications.filter((item) => !item.read).map((item) => item.id))}
+        />}
+        {privacyOpen && <PrivacyPolicyModal open onClose={() => setPrivacyOpen(false)} />}
+      </Suspense>
 
-      {/* Profile, Notifications & Settings Slide-Over Drawer */}
-      <WorkspaceDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        firebaseUser={authReady ? firebaseUser : null}
-        profile={currentProfile}
-        notifications={notifications}
-        darkMode={darkMode}
-        soundEnabled={soundEnabled}
-        lang={lang}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onToggleSound={() => setSoundEnabled((s) => !s)}
-        onChangeLang={setLang}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onSelectNotification={(n) => {
-          setNotifications((prev) =>
-            prev.map((item) => (item.id === n.id ? { ...item, read: true } : item))
-          );
-          if (firebaseUser) {
-            void markNotificationReadInFirestore(n.id).catch(() => {});
-          }
-          setDrawerOpen(false);
-          if (n.caseId) {
-            setRoute({ view: 'case_detail', caseId: n.caseId });
-          }
-        }}
-        onMarkAllRead={() => {
-          setNotifications((prev) => {
-            if (firebaseUser) {
-              prev.filter((n) => !n.read).forEach((n) => void markNotificationReadInFirestore(n.id));
-            }
-            return prev.map((n) => ({ ...n, read: true }));
-          });
-        }}
-      />
-
-      {/* Privacy & Ethics Policy Modal */}
-      <PrivacyPolicyModal open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
-
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-amber-500/40 bg-slate-900 dark:bg-[#131C35] px-4 py-3 text-xs font-medium text-white shadow-xl"
-        >
-          {toast}
-        </div>
-      )}
-
-      {/* Offline PWA Indicator */}
+      <div role="status" aria-live="polite"
+        className={toast ? 'fixed bottom-5 right-5 z-50 max-w-sm rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl' : 'sr-only'}>
+        {toast}
+      </div>
       <OfflineBanner />
     </div>
   );
