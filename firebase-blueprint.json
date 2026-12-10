@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "PublicUser": {
+      "title": "PublicUser",
+      "description": "Publicly readable community profile for Good Samaritan leaderboard and badges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "language": { "type": "string", "enum": ["en", "hi", "te"] },
+        "karma": { "type": "number" },
+        "badges": { "type": "array" },
+        "itemsReturned": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "language", "karma", "badges", "createdAt"]
+    },
+    "PrivateUserProfile": {
+      "title": "PrivateUserProfile",
+      "description": "PII-isolated private profile storing email, FCM tokens, and internal trustScore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "fcmTokens": { "type": "array" },
+        "trustScore": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "trustScore", "updatedAt"]
+    },
+    "CaseFile": {
+      "title": "CaseFile",
+      "description": "A lost or found case file with strictly public-safe attributes.",
+      "type": "object",
+      "properties": {
+        "caseNumber": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "type": { "type": "string", "enum": ["lost", "found"] },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["open", "matched", "verifying", "handoff", "closed", "expired"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 2000 },
+        "translatedDescriptionEN": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "subcategory": { "type": "string", "maxLength": 60 },
+        "colors": { "type": "array" },
+        "brand": { "type": "string", "maxLength": 80 },
+        "material": { "type": "string", "maxLength": 80 },
+        "imageUrls": { "type": "array" },
+        "blurredImageUrls": { "type": "array" },
+        "sensitiveFlag": { "type": "boolean" },
+        "publicAttributes": { "type": "object" },
+        "location": { "type": "object" },
+        "holdingLocation": { "type": "string", "maxLength": 120 },
+        "language": { "type": "string", "enum": ["en", "hi", "te"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "caseNumber",
+        "type",
+        "ownerUid",
+        "visibility",
+        "status",
+        "title",
+        "description",
+        "category",
+        "sensitiveFlag",
+        "location",
+        "language",
+        "timestamp",
+        "createdAt"
+      ]
+    },
+    "PrivateVault": {
+      "title": "PrivateVault",
+      "description": "Server-only private subcollection storing secretAttributes and semantic embeddings.",
+      "type": "object",
+      "properties": {
+        "secretAttributes": { "type": "array" },
+        "embedding": { "type": "array" },
+        "sensitiveRegions": { "type": "array" }
+      },
+      "required": ["secretAttributes"]
+    },
+    "CaseMatch": {
+      "title": "CaseMatch",
+      "description": "Explainable multi-signal match between a lost and found case.",
+      "type": "object",
+      "properties": {
+        "lostCaseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "foundCaseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lostOwnerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "foundOwnerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scores": { "type": "object" },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "plausibilityNote": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["suggested", "verifying", "verified", "rejected", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lostCaseId", "foundCaseId", "lostOwnerUid", "foundOwnerUid", "scores", "explanation", "status", "createdAt"]
+    },
+    "Verification": {
+      "title": "Verification",
+      "description": "Dynamic interrogation record for ownership verification (answer keys never stored client-readable).",
+      "type": "object",
+      "properties": {
+        "matchId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimantUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questions": { "type": "array" },
+        "answers": { "type": "array" },
+        "score": { "type": "number" },
+        "suspicion": { "type": "number" },
+        "attempts": { "type": "number" },
+        "result": { "type": "string", "enum": ["pending", "passed", "failed", "locked"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["matchId", "claimantUid", "questions", "attempts", "result", "createdAt"]
+    },
+    "AgentLogStep": {
+      "title": "AgentLogStep",
+      "description": "Detective's Notebook reasoning entry for a case.",
+      "type": "object",
+      "properties": {
+        "caseOwnerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stepType": { "type": "string", "enum": ["intake", "investigate", "match", "interrogate", "notify", "handoff", "close", "stakeout", "privacy"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "detail": { "type": "string", "maxLength": 2000 },
+        "confidence": { "type": "number" },
+        "evidence": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["caseOwnerUid", "stepType", "title", "detail", "confidence", "createdAt"]
+    },
+    "Handoff": {
+      "title": "Handoff",
+      "description": "Safe handoff session with QR token, PIN, and dual confirmation.",
+      "type": "object",
+      "properties": {
+        "matchId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "finderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "meetupSuggestion": { "type": "string", "maxLength": 500 },
+        "collectionPointId": { "type": "string", "maxLength": 128 },
+        "qrToken": { "type": "string", "maxLength": 128 },
+        "pin": { "type": "string", "maxLength": 12 },
+        "confirmedByOwner": { "type": "boolean" },
+        "confirmedByFinder": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["matchId", "ownerUid", "finderUid", "meetupSuggestion", "qrToken", "pin", "confirmedByOwner", "confirmedByFinder", "status", "createdAt"]
+    },
+    "CollectionPoint": {
+      "title": "CollectionPoint",
+      "description": "Trusted physical drop-off or safe exchange location.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["security_desk", "police_station", "campus_hub", "partner_shop"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "address": { "type": "string", "maxLength": 240 },
+        "hours": { "type": "string", "maxLength": 120 },
+        "contact": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["name", "type", "lat", "lng", "address", "hours", "contact"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification scoped strictly to the recipient user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 500 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "matchId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "body", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Admin-only fraud and moderation audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "eventType", "severity", "detail", "createdAt"]
+    },
+    "GlobalStats": {
+      "title": "GlobalStats",
+      "description": "Aggregate recovery KPIs and AI prevention tips.",
+      "type": "object",
+      "properties": {
+        "totalCases": { "type": "number" },
+        "recoveredCount": { "type": "number" },
+        "avgRecoveryHours": { "type": "number" },
+        "activeStakeouts": { "type": "number" },
+        "preventionTips": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalCases", "recoveredCount", "avgRecoveryHours", "activeStakeouts"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PublicUser" },
+      "description": "Public user leaderboard profiles without PII."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserProfile" },
+      "description": "Owner-only PII document storing email and trustScore."
+    },
+    "/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/CaseFile" },
+      "description": "Lost and found case files with public-safe attributes."
+    },
+    "/cases/{caseId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateVault" },
+      "description": "Server-only secret-detail vault and embeddings (locked to clients)."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/CaseMatch" },
+      "description": "Explainable multi-signal case matches scoped to involved parties."
+    },
+    "/verifications/{verificationId}": {
+      "schema": { "$ref": "#/entities/Verification" },
+      "description": "Ownership verification sessions scoped to the claimant."
+    },
+    "/agentLogs/{caseId}/steps/{stepId}": {
+      "schema": { "$ref": "#/entities/AgentLogStep" },
+      "description": "Real-time Detective's Notebook timeline steps for a case."
+    },
+    "/handoffs/{handoffId}": {
+      "schema": { "$ref": "#/entities/Handoff" },
+      "description": "Safe handoff records accessible only to owner and finder."
+    },
+    "/collectionPoints/{pointId}": {
+      "schema": { "$ref": "#/entities/CollectionPoint" },
+      "description": "Publicly readable trusted collection points managed by admins."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped notifications."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-only fraud shield and moderation logs."
+    },
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/GlobalStats" },
+      "description": "Publicly readable aggregate impact dashboard metrics."
+    }
+  }
+}

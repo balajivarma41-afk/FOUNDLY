@@ -1,0 +1,6 @@
+{
+  "name": "Foundly: The Lost & Found Detective",
+  "description": "AI-powered Lost & Found platform where Detective Foundly matches lost and found items, verifies ownership via a secret-detail vault, explains its reasoning, and manages safe handoffs.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,259 @@
+import React, { useState } from 'react';
+import { Archive, Database, EyeOff, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import type { AuditLogEntry, CaseFile } from '../types/foundly.ts';
+
+interface AdminPanelViewProps {
+  cases: CaseFile[];
+  auditLogs: AuditLogEntry[];
+  isAdmin: boolean;
+  isSignedIn: boolean;
+  seeding: boolean;
+  onSignIn: () => void;
+  onReturnHome: () => void;
+  onToggleSensitive: (caseId: string) => void;
+  onArchiveCase: (caseId: string) => void;
+  onOpenCase: (caseId: string) => void;
+  onSeedSampleData: () => Promise<void>;
+}
+
+export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
+  cases,
+  auditLogs,
+  isAdmin,
+  isSignedIn,
+  seeding,
+  onSignIn,
+  onReturnHome,
+  onToggleSensitive,
+  onArchiveCase,
+  onOpenCase,
+  onSeedSampleData,
+}) => {
+  const [severityFilter, setSeverityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
+
+  // Hard defense-in-depth authorization gate: never render audit logs or moderation controls to non-admins
+  if (!isAdmin) {
+    return (
+      <div className="mx-auto max-w-xl px-4 sm:px-6 py-20 text-center space-y-5">
+        <div className="mx-auto w-14 h-14 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-500">
+          <Lock className="w-7 h-7" />
+        </div>
+        <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+          Administrator Access Required
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          The Fraud Shield audit log and moderation console are restricted to verified Foundly administrators.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {!isSignedIn && (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              Sign In with Admin Google Account
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onReturnHome}
+            className="rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
+          >
+            Return to Home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const visibleLogs = auditLogs.filter(
+    (l) => severityFilter === 'all' || l.severity === severityFilter
+  );
+
+  return (
+    <div className="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+        <div>
+          <p className="text-xs font-mono text-amber-600 dark:text-amber-400">
+            VERIFIED ADMINISTRATOR CONSOLE · FRAUD SHIELD &amp; PRIVACY GUARD
+          </p>
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+            Moderation &amp; Security Audit Panel
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            All moderation changes sync directly to Cloud Firestore under verified administrator credentials.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={seeding}
+          onClick={() => void onSeedSampleData()}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#11192F] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-500 disabled:opacity-60 cursor-pointer whitespace-nowrap self-start"
+        >
+          <Database className="w-3.5 h-3.5 text-amber-500" />
+          {seeding ? 'Seeding Database...' : 'Seed Starter Collection Points & Sample Cases'}
+        </button>
+      </div>
+
+      {/* Fraud Shield Audit Log */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-500" />
+              Fraud Shield &amp; Security Audit Log
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tracks trap-question failures, 24h lockouts, Privacy Guard auto-masking, and karma awards
+            </p>
+          </div>
+          <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#0B1020] p-1">
+            {(['all', 'high', 'medium', 'low'] as const).map((sev) => (
+              <button
+                key={sev}
+                type="button"
+                onClick={() => setSeverityFilter(sev)}
+                className={`px-3 py-1 text-xs font-semibold rounded-md capitalize cursor-pointer ${
+                  severityFilter === sev
+                    ? 'bg-white dark:bg-[#1D2847] text-slate-900 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {sev}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          {visibleLogs.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-500">
+              No security audit events recorded for this filter yet.
+            </p>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-4 font-medium">Timestamp</th>
+                  <th className="py-2.5 pr-4 font-medium">Event</th>
+                  <th className="py-2.5 pr-4 font-medium">Severity</th>
+                  <th className="py-2.5 pr-4 font-medium">Actor</th>
+                  <th className="py-2.5 font-medium">Audit Detail</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {visibleLogs.map((entry) => (
+                  <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-3 pr-4 font-mono text-slate-500 whitespace-nowrap tabular-nums">
+                      {new Date(entry.createdAt).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td className="py-3 pr-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      {entry.eventType}
+                    </td>
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      <span
+                        className={`font-mono uppercase font-semibold ${
+                          entry.severity === 'high'
+                            ? 'text-red-500'
+                            : entry.severity === 'medium'
+                              ? 'text-amber-500'
+                              : 'text-emerald-500'
+                        }`}
+                      >
+                        {entry.severity}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      {entry.actorLabel || entry.actorUid}
+                    </td>
+                    <td className="py-3 text-slate-600 dark:text-slate-400 max-w-xl">{entry.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* Case Moderation Queue */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
+            Active Reports Moderation Queue
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Toggle Privacy Guard image masking or archive expired/duplicate case files
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          {cases.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-500">
+              No case files in the database yet.
+            </p>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-4 font-medium">Case</th>
+                  <th className="py-2.5 pr-4 font-medium">Item</th>
+                  <th className="py-2.5 pr-4 font-medium">Status</th>
+                  <th className="py-2.5 pr-4 font-medium">Privacy Guard</th>
+                  <th className="py-2.5 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {cases.slice(0, 25).map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-3 pr-4 font-mono font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                      <button type="button" onClick={() => onOpenCase(c.id)} className="hover:underline cursor-pointer">
+                        {c.caseNumber}
+                      </button>
+                    </td>
+                    <td className="py-3 pr-4 text-slate-900 dark:text-white max-w-xs truncate">{c.title}</td>
+                    <td className="py-3 pr-4 font-mono capitalize text-slate-600 dark:text-slate-300">
+                      {c.status}
+                    </td>
+                    <td className="py-3 pr-4 font-mono">
+                      {c.sensitiveFlag ? (
+                        <span className="text-amber-500 font-semibold">Masked</span>
+                      ) : (
+                        <span className="text-slate-500">Public</span>
+                      )}
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => onToggleSensitive(c.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                        {c.sensitiveFlag ? 'Unmask' : 'Mask Photo'}
+                      </button>
+                      {c.status !== 'expired' && c.status !== 'closed' && (
+                        <button
+                          type="button"
+                          onClick={() => onArchiveCase(c.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-red-500 cursor-pointer"
+                        >
+                          <Archive className="w-3 h-3" />
+                          Expire
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};
