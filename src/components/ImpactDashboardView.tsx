@@ -10,22 +10,52 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Award, Flame, Loader2, Sparkles, TrendingUp } from 'lucide-react';
-import type { CaseFile, PreventionTip, UserProfile } from '../types/foundly.ts';
+import { Flame, Loader2, Sparkles, TrendingUp } from 'lucide-react';
+import type { CaseFile, PreventionTip } from '../types/foundly.ts';
 import { agentApi } from '../services/agentApi.ts';
 import { LeafletMap } from './LeafletMap.tsx';
 
 interface ImpactDashboardViewProps {
   cases: CaseFile[];
-  leaderboard: UserProfile[];
   preventionTips: PreventionTip[];
+  canRequestTips: boolean;
   onUpdateTips: (tips: PreventionTip[]) => void;
 }
 
+function DataTable({ title, columns, rows }: {
+  title: string;
+  columns: string[];
+  rows: Array<[string, ...number[]]>;
+}) {
+  return (
+    <details className="mt-3 rounded border border-slate-400 p-3 dark:border-slate-600">
+      <summary className="cursor-pointer text-sm font-semibold">{title} data</summary>
+      <table className="mt-2 w-full text-left text-sm">
+        <caption className="sr-only">{title}</caption>
+        <thead className="border-b border-slate-300 dark:border-slate-600">
+          <tr>
+            {columns.map((column) => <th scope="col" key={column} className="px-1 py-2">{column}</th>)}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+          {rows.map(([label, ...counts]) => (
+            <tr key={label}>
+              <th scope="row" className="px-1 py-2 font-medium">{label}</th>
+              {counts.map((count, index) => <td key={columns[index + 1]} className="px-1 py-2 tabular-nums">{count}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
+const AXIS_TICK = { fontSize: 11, fill: 'currentColor' };
+
 export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
   cases,
-  leaderboard,
   preventionTips,
+  canRequestTips,
   onUpdateTips,
 }) => {
   const [refreshingTips, setRefreshingTips] = useState(false);
@@ -67,7 +97,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
   }, [cases]);
 
   const activityTrend = useMemo(() => {
-    const buckets = new Map<string, { label: string; reported: number; recovered: number }>();
+    const buckets = new Map<string, { date: string; label: string; reported: number; recovered: number }>();
     const sorted = [...cases].sort(
       (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
     );
@@ -77,7 +107,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
         d.getDate()
       ).padStart(2, '0')}`;
       const label = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
-      const cur = buckets.get(key) || { label, reported: 0, recovered: 0 };
+      const cur = buckets.get(key) || { date: key, label, reported: 0, recovered: 0 };
       cur.reported += 1;
       if (c.status === 'closed') cur.recovered += 1;
       buckets.set(key, cur);
@@ -87,13 +117,22 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
 
   const heatPoints = useMemo<Array<[number, number, number]>>(
     () =>
-      cases.map((c) => [
-        c.location.lat,
-        c.location.lng,
-        c.type === 'lost' ? 0.95 : 0.65,
-      ]),
+      cases.map((c) => [c.location.lat, c.location.lng, 1]),
     [cases]
   );
+
+  const areaData = useMemo(() => {
+    const counts = new Map<string, { lost: number; found: number }>();
+    for (const { type, location } of cases) {
+      const { lat, lng } = location;
+      const area = `${Math.abs(lat).toFixed(2)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lng).toFixed(2)}° ${lng < 0 ? 'W' : 'E'}`;
+      const count = counts.get(area) ?? { lost: 0, found: 0 };
+      count[type] += 1;
+      counts.set(area, count);
+    }
+    return Array.from(counts, ([area, { lost, found }]) => ({ area, lost, found, total: lost + found }))
+      .sort((left, right) => right.total - left.total);
+  }, [cases]);
 
   const mapCenter = useMemo<[number, number]>(() => {
     if (cases.length === 0) return [37.8716, -122.2605];
@@ -106,12 +145,11 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
     setRefreshingTips(true);
     setTipsError(null);
     try {
-      const topAddresses = Array.from(new Set(cases.map((c) => c.location.address))).slice(0, 6);
       const summary =
         cases.length > 0
           ? `Total cases: ${cases.length}. Top categories: ${categoryData
               .map((c) => `${c.name} (${c.count})`)
-              .join(', ')}. Active hotspots: ${topAddresses.join(', ')}.`
+              .join(', ')}.`
           : 'Fresh campus lost-and-found deployment. Generate high-impact general campus loss prevention tips for electronics, bags, keys, and student IDs.';
       const resp = await agentApi.generatePreventionTips(summary);
       if (resp.tips?.length) {
@@ -131,7 +169,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
           Impact &amp; Hotspot Intelligence
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Live recovery funnel, hotspot heatmap, Gemini-generated prevention insights, and Good Samaritan Karma rankings.
+          Public report counts, recovery stages, and approximate locations.
         </p>
       </div>
 
@@ -182,16 +220,16 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
             Cases progressing through autonomous stages
           </p>
           {cases.length === 0 ? (
-            <div className="h-56 flex items-center justify-center text-xs text-slate-500">
+            <div className="h-56 flex items-center justify-center text-xs text-slate-600 dark:text-slate-400">
               No case data yet — submit a report to populate funnel metrics.
             </div>
           ) : (
-            <div className="h-56">
+            <div className="h-56 min-w-0 text-slate-700 dark:text-slate-300">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={funnelData}>
+                <BarChart data={funnelData} aria-label="Recovery stages chart">
                   <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#94A3B8' }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94A3B8' }} />
+                  <XAxis dataKey="stage" tick={AXIS_TICK} />
+                  <YAxis allowDecimals={false} tick={AXIS_TICK} />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0F172A',
@@ -201,11 +239,13 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="value" fill="#FFB020" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="value" fill="#A65C00" isAnimationActive={false} radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
+          {cases.length > 0 && <DataTable title="Recovery stages" columns={['Stage', 'Reports']}
+            rows={funnelData.map(({ stage, value }) => [stage, value])} />}
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5">
@@ -213,19 +253,19 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
             Top Item Categories
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-            Active reports grouped by AI intake taxonomy
+            Public reports by item category
           </p>
           {categoryData.length === 0 ? (
-            <div className="h-56 flex items-center justify-center text-xs text-slate-500">
+            <div className="h-56 flex items-center justify-center text-xs text-slate-600 dark:text-slate-400">
               No categories recorded yet.
             </div>
           ) : (
-            <div className="h-56">
+            <div className="h-56 min-w-0 text-slate-700 dark:text-slate-300">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={categoryData} layout="vertical">
+                <BarChart data={categoryData} layout="vertical" aria-label="Item categories chart">
                   <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#94A3B8' }} />
-                  <YAxis dataKey="name" type="category" width={78} tick={{ fontSize: 11, fill: '#94A3B8' }} />
+                  <XAxis type="number" allowDecimals={false} tick={AXIS_TICK} />
+                  <YAxis dataKey="name" type="category" width={78} tick={AXIS_TICK} />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0F172A',
@@ -235,11 +275,13 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="count" fill="#38BDF8" radius={[0, 6, 6, 0]} />
+                  <Bar dataKey="count" fill="#027A98" isAnimationActive={false} radius={[0, 6, 6, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
+          {categoryData.length > 0 && <DataTable title="Item categories" columns={['Category', 'Reports']}
+            rows={categoryData.map(({ name, count }) => [name, count])} />}
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5">
@@ -248,19 +290,19 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
             Daily Report &amp; Recovery Volume
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-            Live case intake vs. closed handoffs by day
+            Closed reports grouped by the date the report was filed
           </p>
           {activityTrend.length === 0 ? (
-            <div className="h-56 flex items-center justify-center text-xs text-slate-500">
+            <div className="h-56 flex items-center justify-center text-xs text-slate-600 dark:text-slate-400">
               Daily activity chart will populate as cases are filed.
             </div>
           ) : (
-            <div className="h-56">
+            <div className="h-56 min-w-0 text-slate-700 dark:text-slate-300">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={activityTrend}>
+                <AreaChart data={activityTrend} aria-label="Daily reports and recoveries chart">
                   <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94A3B8' }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94A3B8' }} />
+                  <XAxis dataKey="label" tick={AXIS_TICK} />
+                  <YAxis allowDecimals={false} tick={AXIS_TICK} />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0F172A',
@@ -274,110 +316,58 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
                     type="monotone"
                     dataKey="reported"
                     name="Reported"
-                    stroke="#FFB020"
-                    fill="#FFB020"
-                    fillOpacity={0.14}
-                    strokeWidth={2}
+                    stroke="#A65C00"
+                    fill="none"
+                    strokeWidth={3}
+                    isAnimationActive={false}
                   />
                   <Area
                     type="monotone"
                     dataKey="recovered"
                     name="Recovered"
-                    stroke="#10B981"
-                    fill="#10B981"
-                    fillOpacity={0.22}
-                    strokeWidth={2}
+                    stroke="#167B51"
+                    fill="none"
+                    strokeWidth={3}
+                    strokeDasharray="5 4"
+                    isAnimationActive={false}
                   />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Hotspot Heatmap + Karma Leaderboard */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Flame className="w-4 h-4 text-amber-500" />
-                Loss Hotspot Heatmap
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Live spatial density of reported lost and found locations
-              </p>
-            </div>
-            <span className="font-mono text-xs text-slate-500 tabular-nums">{cases.length} pins</span>
-          </div>
-          <LeafletMap
-            center={mapCenter}
-            zoom={15}
-            mode="heatmap"
-            heatPoints={heatPoints}
-            markers={cases.map((c) => ({
-              id: c.id,
-              lat: c.location.lat,
-              lng: c.location.lng,
-              title: c.title,
-              subtitle: c.location.address,
-              tone: c.type,
-            }))}
-            className="h-80 w-full rounded-xl overflow-hidden"
-          />
-        </div>
-
-        {/* Good Samaritan Karma Leaderboard */}
-        <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-500" />
-                Good Samaritan Leaderboard
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Karma points &amp; earned honesty badges
-              </p>
-            </div>
-          </div>
-
-          {leaderboard.length === 0 ? (
-            <p className="py-10 text-center text-xs text-slate-500">
-              No community rankings recorded yet. Return an item through Safe Handoff to earn Good Samaritan Karma.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {[...leaderboard]
-                .sort((a, b) => b.karma - a.karma)
-                .map((member, idx) => (
-                  <div key={member.uid} className="py-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 w-6 tabular-nums">
-                        #{idx + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                          {member.displayName}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {member.badges.join(' · ') || 'Foundly Member'}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-mono text-sm font-bold text-slate-900 dark:text-white tabular-nums">
-                        {member.karma} pts
-                      </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        {member.itemsReturned} returned
-                      </p>
-                    </div>
-                  </div>
-                ))}
-            </div>
+          {activityTrend.length > 0 && (
+            <>
+              <p className="text-xs text-slate-600 dark:text-slate-400">Solid line: reported. Dashed line: recovered.</p>
+              <DataTable title="Daily reports and recoveries" columns={['Report date', 'Reported', 'Recovered']}
+                rows={activityTrend.map(({ date, reported, recovered }) => [date, reported, recovered])} />
+            </>
           )}
         </div>
       </div>
+
+      <section aria-labelledby="hotspot-title"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 space-y-3">
+        <h2 id="hotspot-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+          <Flame className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+          Loss hotspot heatmap
+        </h2>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          Public reports grouped by the approximate locations shown on listings.
+        </p>
+        {areaData.length ? (
+          <>
+            <DataTable title="Reports by approximate area" columns={['Area', 'Lost', 'Found', 'Total']}
+              rows={areaData.map(({ area, lost, found, total }) => [area, lost, found, total])} />
+            <LeafletMap
+              center={mapCenter}
+              zoom={15}
+              mode="heatmap"
+              heatPoints={heatPoints}
+              className="h-80 w-full rounded-xl overflow-hidden"
+            />
+          </>
+        ) : <p className="text-sm text-slate-600 dark:text-slate-400">No reported locations yet.</p>}
+      </section>
 
       {/* Gemini AI Prevention Tips */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-6 space-y-5">
@@ -388,12 +378,12 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
               AI Prevention Tips Generated from Live Data
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Synthesized by Gemini from live hotspot clusters and category drop patterns
+              Suggestions based on report counts and item categories
             </p>
           </div>
           <button
             type="button"
-            disabled={refreshingTips}
+            disabled={refreshingTips || !canRequestTips}
             onClick={handleRefreshTips}
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >
@@ -402,7 +392,8 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
           </button>
         </div>
 
-        {tipsError && <p className="text-xs text-red-500">{tipsError}</p>}
+        <p role="status" className="sr-only">{refreshingTips ? 'Generating prevention tips.' : ''}</p>
+        {tipsError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{tipsError}</p>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {preventionTips.map((tip, idx) => (
@@ -410,7 +401,7 @@ export const ImpactDashboardView: React.FC<ImpactDashboardViewProps> = ({
               key={idx}
               className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1428] p-4 space-y-2"
             >
-              <p className="text-[11px] font-mono text-amber-600 dark:text-amber-400">{tip.category}</p>
+              <p className="text-[11px] font-mono text-amber-800 dark:text-amber-400">{tip.category}</p>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{tip.title}</h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{tip.insight}</p>
               <p className="pt-2 border-t border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200">

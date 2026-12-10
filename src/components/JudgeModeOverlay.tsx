@@ -1,6 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import confetti from 'canvas-confetti';
-import { motion, AnimatePresence } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   CheckCircle2,
@@ -12,8 +10,10 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { GENERATED_ASSETS, JUDGE_MODE_SCRIPT } from '../data/seedData.ts';
+import { GENERATED_ASSETS } from '../data/assetPaths.ts';
+import { JUDGE_MODE_SCRIPT } from '../data/seedData.ts';
 import { playMatchPing } from '../utils/sound.ts';
+import { ModalDialog } from './ModalDialog.tsx';
 
 interface JudgeModeOverlayProps {
   soundEnabled: boolean;
@@ -29,34 +29,24 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
   const [elapsed, setElapsed] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState<1 | 2>(1);
-  const [celebrated, setCelebrated] = useState(false);
+  const finished = elapsed >= 60;
 
   const visibleSteps = JUDGE_MODE_SCRIPT.filter((s) => elapsed >= s.second);
   const activeStep = visibleSteps[visibleSteps.length - 1] ?? JUDGE_MODE_SCRIPT[0];
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || finished) return;
     const interval = window.setInterval(() => {
-      setElapsed((prev) => {
-        if (prev >= 60) {
-          setPlaying(false);
-          return 60;
-        }
-        return Math.min(60, prev + speed);
-      });
+      setElapsed((previous) => Math.min(60, previous + speed));
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [playing, speed]);
+  }, [playing, finished, speed]);
 
   useEffect(() => {
     if (elapsed === 19 || elapsed === 20) {
       playMatchPing(soundEnabled);
     }
-    if (elapsed >= 55 && !celebrated) {
-      setCelebrated(true);
-      confetti({ particleCount: 110, spread: 80, origin: { y: 0.65 } });
-    }
-  }, [elapsed, celebrated, soundEnabled]);
+  }, [elapsed, soundEnabled]);
 
   const jumpNextStage = () => {
     const next = JUDGE_MODE_SCRIPT.find((s) => s.second > elapsed);
@@ -69,38 +59,42 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
 
   const restart = () => {
     setElapsed(0);
-    setCelebrated(false);
     setPlaying(true);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="w-full max-w-5xl rounded-2xl border border-amber-500/35 bg-[#0B1020] text-slate-100 shadow-2xl overflow-hidden my-auto">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="judge-mode-heading"
+      className="fixed inset-0 m-auto max-h-[calc(100dvh_-_1.5rem)] w-[calc(100%_-_1.5rem)] max-w-5xl overflow-y-auto rounded-2xl border border-amber-500/35 bg-[#0B1020] text-slate-100 shadow-2xl backdrop:bg-slate-950/85"
+    >
+      <div>
         {/* Top Judge Control Strip */}
         <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-[#0E162B]">
           <div>
             <p className="text-[11px] font-mono text-amber-400">
               JUDGE MODE · 60-SECOND AUTONOMOUS DETECTIVE LOOP (OFFLINE-RESILIENT)
             </p>
-            <h2 className="font-display text-lg font-bold text-white">
+            <h2 id="judge-mode-heading" className="font-display text-lg font-bold text-white">
               Case Walkthrough: Lost Navy Waxed-Canvas Backpack &rarr; Recovered in 1.8 hrs
             </h2>
           </div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-sm font-semibold text-amber-400 tabular-nums mr-2">
-              00:{String(elapsed).padStart(2, '0')} / 01:00
+              {finished ? '01:00' : `00:${String(elapsed).padStart(2, '0')}`} / 01:00
             </span>
             <button
               type="button"
-              onClick={() => setPlaying((p) => !p)}
+              onClick={() => finished ? restart() : setPlaying((previous) => !previous)}
               className="rounded-lg border border-slate-700 p-2 text-slate-200 hover:border-amber-500 cursor-pointer"
-              aria-label={playing ? 'Pause demo' : 'Play demo'}
+              aria-label={finished ? 'Replay demo' : playing ? 'Pause demo' : 'Play demo'}
             >
-              {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              {playing && !finished ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={() => setSpeed((s) => (s === 1 ? 2 : 1))}
+              aria-label={`Playback speed: ${speed}x`}
               className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-slate-200 hover:border-amber-500 cursor-pointer"
             >
               {speed}x
@@ -133,7 +127,7 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
         </div>
 
         {/* Progress Track */}
-        <div className="h-1 bg-slate-800 w-full">
+        <div className="h-1 bg-slate-800 w-full" aria-hidden="true">
           <div
             className="h-full bg-amber-500 transition-all duration-500"
             style={{ width: `${(elapsed / 60) * 100}%` }}
@@ -142,7 +136,7 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
 
         {/* Narrator Banner */}
         <div className="px-6 py-4 bg-amber-500/10 border-b border-amber-500/20">
-          <p className="text-sm font-medium text-amber-100 leading-relaxed">{activeStep.narrator}</p>
+          <p role="status" className="text-sm font-medium text-amber-100 leading-relaxed">{activeStep.narrator}</p>
         </div>
 
         {/* Main Split: Left Evidence & Stage Artifact | Right Live Detective's Notebook */}
@@ -189,7 +183,7 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
                       ['PLAU', '96'],
                     ].map(([k, v]) => (
                       <div key={k} className="rounded bg-[#0B1020] py-1.5">
-                        <div className="text-slate-500 text-[10px]">{k}</div>
+                        <div className="text-slate-400 text-[10px]">{k}</div>
                         <div className="text-amber-400 font-bold">{v}</div>
                       </div>
                     ))}
@@ -215,7 +209,7 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
             )}
           </div>
 
-          {/* Animated Real-Time Detective's Notebook */}
+          {/* Live Detective's Notebook */}
           <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#10182E] p-5 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h3 className="font-display text-base font-bold text-white">
@@ -227,12 +221,9 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
             </div>
 
             <div className="space-y-3.5">
-              <AnimatePresence>
                 {visibleSteps.map((s) => (
-                  <motion.div
+                  <div
                     key={s.second}
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
                     className="rounded-lg border border-slate-800 bg-[#0B1020] p-3.5 space-y-1.5"
                   >
                     <div className="flex items-center justify-between text-[11px] font-mono">
@@ -243,12 +234,11 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
                     </div>
                     <p className="text-sm font-semibold text-white">{s.notebookStep.title}</p>
                     <p className="text-xs text-slate-300 leading-relaxed">{s.notebookStep.detail}</p>
-                    <p className="text-[11px] font-mono text-slate-500">
+                    <p className="text-[11px] font-mono text-slate-400">
                       {s.notebookStep.evidence.join(' · ')}
                     </p>
-                  </motion.div>
+                  </div>
                 ))}
-              </AnimatePresence>
             </div>
           </div>
         </div>
@@ -270,6 +260,6 @@ export const JudgeModeOverlay: React.FC<JudgeModeOverlayProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -5,7 +5,7 @@ export const UI_STRINGS: Record<LanguageCode, Record<string, string>> = {
     brand: 'Foundly',
     tagline: 'Lost it? Our detective is already on the case.',
     heroSub:
-      'An autonomous Gemini-powered investigator that locks secret identifying marks in a private vault, runs multi-signal matching, verifies true owners with dynamic questions, and guides safe handoffs.',
+      'Report a lost or found item, check possible matches, and verify ownership using a private detail before meeting to collect it.',
     ctaLost: 'I Lost Something',
     ctaFound: 'I Found Something',
     judgeMode: 'Run 60s Judge Mode',
@@ -30,7 +30,7 @@ export const UI_STRINGS: Record<LanguageCode, Record<string, string>> = {
     brand: 'Foundly',
     tagline: 'कुछ खो गया? हमारा डिटेक्टिव पहले से केस पर है।',
     heroSub:
-      'एक स्वायत्त Gemini-संचालित जांचकर्ता जो गुप्त पहचान चिह्नों को निजी वॉल्ट में सुरक्षित रखता है, मल्टी-सिग्नल मैचिंग करता है, स्मार्ट प्रश्नों से मालिक की पुष्टि करता है, और सुरक्षित हैंडऑफ कराता है।',
+      'खोई या मिली वस्तु की रिपोर्ट करें, संभावित मिलान देखें और वस्तु लेने से पहले एक निजी जानकारी से अपना स्वामित्व साबित करें।',
     ctaLost: 'मेरा सामान खो गया',
     ctaFound: 'मुझे सामान मिला',
     judgeMode: '60 सेकंड जज मोड चलाएं',
@@ -55,7 +55,7 @@ export const UI_STRINGS: Record<LanguageCode, Record<string, string>> = {
     brand: 'Foundly',
     tagline: 'ఏదైనా పోయిందా? మా డిటెక్టివ్ ఇప్పటికే కేసుపై ఉన్నాడు.',
     heroSub:
-      'రహస్య గుర్తులను ప్రైవేట్ వాల్ట్‌లో భద్రపరిచి, మల్టీ-సిగ్నల్ మ్యాచింగ్ చేసి, స్మార్ట్ ప్రశ్నలతో నిజమైన యజమానిని నిర్ధారించి, సురక్షిత హ్యాండ్‌ఆఫ్ నిర్వహించే Gemini డిటెక్టివ్.',
+      'పోయిన లేదా దొరికిన వస్తువును నివేదించండి. సరిపోలే నివేదికలను చూడండి. వస్తువును తీసుకునే ముందు వ్యక్తిగత వివరంతో మీ యాజమాన్యాన్ని నిర్ధారించండి.',
     ctaLost: 'నా వస్తువు పోయింది',
     ctaFound: 'నాకు వస్తువు దొరికింది',
     judgeMode: '60 సెకన్ల జడ్జ్ మోడ్',

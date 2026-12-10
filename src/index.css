@@ -24,6 +24,19 @@
   }
 }
 
+:focus-visible {
+  outline: 2px solid var(--color-amber-800);
+  outline-offset: 3px;
+}
+
+.dark :focus-visible {
+  outline-color: var(--color-amber-400);
+}
+
+html:has(dialog:modal) {
+  overflow: hidden;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -65,6 +78,26 @@
 .leaflet-container {
   font-family: var(--font-body) !important;
   z-index: 10;
+}
+
+.leaflet-container .leaflet-control-attribution {
+  background: #fff;
+  color: #334155;
+}
+
+.leaflet-container .leaflet-control-attribution a {
+  color: #1d4ed8;
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.dark .leaflet-container .leaflet-control-attribution {
+  background: #0b1020;
+  color: #e2e8f0;
+}
+
+.dark .leaflet-container .leaflet-control-attribution a {
+  color: #93c5fd;
 }
 
 .dark .leaflet-tile-pane {

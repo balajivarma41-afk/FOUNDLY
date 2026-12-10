@@ -12,6 +12,7 @@
       "collectionGroup": "cases",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "visibility", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -20,7 +21,9 @@
       "collectionGroup": "cases",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "type", "order": "ASCENDING" },
+        { "fieldPath": "category", "order": "ASCENDING" },
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -29,6 +32,7 @@
       "collectionGroup": "matches",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "lostOwnerUid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -37,6 +41,7 @@
       "collectionGroup": "matches",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "foundOwnerUid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -45,6 +50,7 @@
       "collectionGroup": "handoffs",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "ownerUid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -53,6 +59,7 @@
       "collectionGroup": "handoffs",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "finderUid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -61,6 +68,7 @@
       "collectionGroup": "notifications",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
         { "fieldPath": "uid", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
@@ -72,7 +80,96 @@
         { "fieldPath": "severity", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "steps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cases",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
+        { "fieldPath": "type", "order": "ASCENDING" },
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "timestamp", "order": "DESCENDING" },
+        { "fieldPath": "location.lat", "order": "ASCENDING" },
+        { "fieldPath": "location.lng", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "handoffs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publicationVersion", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "caseVault",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ready", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "quotaBuckets",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "verificationSessions",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "handoffSecrets",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "caseVault",
+      "fieldPath": "privateClues",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "caseVault",
+      "fieldPath": "description",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "caseVault",
+      "fieldPath": "location",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "caseVault",
+      "fieldPath": "photoPaths",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "caseVault",
+      "fieldPath": "title",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "verificationRequests",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    }
+  ]
 }

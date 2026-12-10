@@ -15,6 +15,7 @@ import {
 import type { User } from 'firebase/auth';
 import type { AppNotification, LanguageCode, UserProfile } from '../types/foundly.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { ModalDialog } from './ModalDialog.tsx';
 
 interface WorkspaceDrawerProps {
   open: boolean;
@@ -54,16 +55,20 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs">
-      <div className="w-full max-w-md bg-white dark:bg-[#0E1529] border-l border-slate-200 dark:border-slate-800 h-full flex flex-col overflow-hidden">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="workspace-drawer-title"
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-full max-w-md overflow-hidden border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0E1529] backdrop:bg-slate-950/60"
+    >
+      <div className="flex h-full flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+          <h2 id="workspace-drawer-title" className="font-display text-base font-bold text-slate-900 dark:text-white">
             Profile, Alerts &amp; Settings
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
             aria-label="Close drawer"
           >
             <X className="w-4 h-4" />
@@ -78,7 +83,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                   {firebaseUser?.displayName || profile.displayName}
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                <p className="text-xs text-slate-600 dark:text-slate-400 break-words">
                   {firebaseUser?.email || 'Sign in with Google to report items & verify claims'}
                 </p>
               </div>
@@ -105,20 +110,20 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
 
             <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 text-center">
               <div>
-                <p className="text-[11px] text-slate-500">Karma</p>
-                <p className="font-mono text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">Karma</p>
+                <p className="font-mono text-base font-bold text-amber-800 dark:text-amber-400 tabular-nums">
                   {profile.karma}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-500">Returned</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">Returned</p>
                 <p className="font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
                   {profile.itemsReturned}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-500">Trust</p>
-                <p className="font-mono text-base font-bold text-emerald-500 tabular-nums">
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">Trust</p>
+                <p className="font-mono text-base font-bold text-emerald-800 dark:text-emerald-400 tabular-nums">
                   {profile.trustScore}%
                 </p>
               </div>
@@ -146,44 +151,47 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               <button
                 type="button"
                 onClick={onToggleDarkMode}
+                aria-pressed={darkMode}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
               >
-                {darkMode ? 'Dark Noir' : 'Light Mode'}
+                Dark mode
               </button>
             </div>
 
             <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-              <span className="text-sm text-slate-800 dark:text-slate-200 flex items-center gap-2">
+              <label htmlFor="workspace-language" className="text-sm text-slate-800 dark:text-slate-200 flex items-center gap-2">
                 <Globe className="w-4 h-4 text-amber-500" />
-                Language (EN / HI / TE)
-              </span>
+                Language
+              </label>
               <select
+                id="workspace-language"
                 value={lang}
                 onChange={(e) => onChangeLang(e.target.value as LanguageCode)}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1020] px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-white"
               >
-                <option value="en">English</option>
-                <option value="hi">हिन्दी</option>
-                <option value="te">తెలుగు</option>
+                <option value="en" lang="en">English</option>
+                <option value="hi" lang="hi">हिन्दी</option>
+                <option value="te" lang="te">తెలుగు</option>
               </select>
             </div>
 
             <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
               <span className="text-sm text-slate-800 dark:text-slate-200 flex items-center gap-2">
                 {soundEnabled ? <Volume2 className="w-4 h-4 text-amber-500" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
-                Match Ping Audio
+                Sound
               </span>
               <button
                 type="button"
                 onClick={onToggleSound}
+                aria-pressed={soundEnabled}
                 className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
               >
-                {soundEnabled ? 'On' : 'Muted'}
+                Match ping audio
               </button>
             </div>
 
             <div className="pt-1 flex items-center justify-between">
-              <span className="text-xs text-slate-500">Install Foundly PWA</span>
+              <span className="text-xs text-slate-600 dark:text-slate-400">Install Foundly PWA</span>
               <PWAInstallButton />
             </div>
           </section>
@@ -198,7 +206,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               <button
                 type="button"
                 onClick={onMarkAllRead}
-                className="text-xs text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                className="text-xs text-amber-800 dark:text-amber-400 hover:underline cursor-pointer"
               >
                 Mark all read
               </button>
@@ -206,7 +214,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
 
             <div className="space-y-2.5">
               {notifications.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center">No notifications yet.</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">No notifications yet.</p>
               ) : (
                 notifications.map((n) => (
                   <button
@@ -215,13 +223,16 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                     onClick={() => onSelectNotification(n)}
                     className={`w-full text-left rounded-lg border p-3.5 transition-colors cursor-pointer ${
                       n.read
-                        ? 'border-slate-200 dark:border-slate-800 bg-transparent opacity-80'
+                        ? 'border-slate-200 dark:border-slate-800 bg-transparent'
                         : 'border-amber-500/40 bg-amber-500/5'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white">{n.title}</p>
-                      <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                        {!n.read && <span className="sr-only">Unread: </span>}
+                        {n.title}
+                      </p>
+                      <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400 shrink-0">
                         {new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
@@ -235,7 +246,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           </section>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -245,33 +256,38 @@ export const PrivacyPolicyModal: React.FC<{ open: boolean; onClose: () => void }
 }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="max-w-lg w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-6 space-y-4">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="privacy-policy-title"
+      className="fixed inset-0 m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#11192F] backdrop:bg-slate-950/75"
+    >
+      <div className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <h2 id="privacy-policy-title" className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-amber-500" />
             Foundly Privacy &amp; AI Ethics Policy
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            aria-label="Close privacy policy"
+            className="rounded-md p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
         <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           <p>
-            <strong>1. Secret-Detail Vault Isolation:</strong> Hidden verification traits (bag contents, scratches, lock-screen clues, serial fragments) are stored exclusively server-side in a locked vault and are never returned to browsers or leaked in match explanations.
+            <strong>Private verification clues.</strong> Foundly uses details the owner would know to verify claims. A public listing does not include those clues.
           </p>
           <p>
-            <strong>2. Privacy Guard Vision:</strong> Foundly leaves photos out of new public listings when you or the intake check flags a report as sensitive.
+            <strong>Photos and location.</strong> New public listings show an approximate area. Report photos and the exact location stay private.
           </p>
           <p>
-            <strong>3. Zero Direct Contact Exposure:</strong> Owners and finders never see each other&apos;s phone numbers, email addresses, or home addresses. All exchanges happen through verified public Collection Points with one-time QR codes and 6-digit PINs.
+            <strong>Safe exchanges.</strong> Use a public meetup or staffed collection point. Leave out home addresses, phone numbers, and other personal information.
           </p>
           <p>
-            <strong>4. AI Transparency:</strong> Detective Foundly provides explainable confidence scores and evidence logs as decision support; human owners and finders always retain final control.
+            <strong>AI-assisted matching.</strong> Foundly suggests possible matches. Review the match and follow the verification steps before arranging a handoff.
           </p>
         </div>
         <button
@@ -282,6 +298,6 @@ export const PrivacyPolicyModal: React.FC<{ open: boolean; onClose: () => void }
           Close Policy
         </button>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

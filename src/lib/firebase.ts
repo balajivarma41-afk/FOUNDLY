@@ -1,120 +1,51 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  connectAuthEmulator,
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
-import {
-  getFirestore,
-  doc,
-  getDoc,
-  getDocFromServer,
-} from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { connectFirestoreEmulator, doc, getDoc, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const useEmulators = import.meta.env.VITE_FIREBASE_EMULATORS === 'true'
+  && ['localhost', '127.0.0.1', '[::1]'].includes(globalThis.location?.hostname);
+const config = useEmulators
+  ? {
+      ...firebaseConfig,
+      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'demo-foundly',
+      firestoreDatabaseId: import.meta.env.VITE_FIRESTORE_DATABASE_ID || '(default)',
+    }
+  : firebaseConfig;
+const app = getApps().length ? getApp() : initializeApp(config);
+export const db = getFirestore(app, config.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
-export const googleProvider = new GoogleAuthProvider();
+const googleProvider = new GoogleAuthProvider();
 
-export const ADMIN_EMAIL = 'balajivarma41@gmail.com';
-
-export function isUserAdmin(user: User | null): boolean {
-  return Boolean(user?.email && user.email.toLowerCase() === ADMIN_EMAIL && user.emailVerified);
+if (useEmulators) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
 }
 
-/**
- * Verifies admin privilege against both verified primary admin email and `/admins/{uid}` registry.
- */
-export async function checkIsUserAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (isUserAdmin(user)) return true;
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
+export function observeAuth(listener: (user: User | null) => void) {
+  return onAuthStateChanged(auth, listener);
+}
+
+export async function checkIsUserAdmin(user: User): Promise<boolean> {
+  if (!user.emailVerified) return false;
+  const token = await user.getIdTokenResult();
+  return token.claims.admin === true || (await getDoc(doc(db, 'admins', user.uid))).exists();
 }
 
 export async function getAuthHeaders(): Promise<Record<string, string>> {
+  await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) return {};
-  try {
-    const token = await user.getIdToken();
-    return { Authorization: `Bearer ${token}` };
-  } catch {
-    return {};
-  }
+  return { Authorization: 'Bearer ' + await user.getIdToken() };
 }
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const signOutUser = () => signOut(auth);
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-export function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-// Startup connection check (runs once on boot)
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();

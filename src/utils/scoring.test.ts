@@ -44,16 +44,16 @@ assert.equal(classifyMatchTier(scores.overall), 'match');
 assert.equal(classifyMatchTier(62), 'possible');
 assert.equal(classifyMatchTier(40), 'unlikely');
 
-// 6. End-to-end happy-path pipeline check (Intake -> Match -> Verify -> Handoff -> Close)
+// 6. Combine geographic and timing signals for a likely match
 const lostCase = {
-  id: 'case-lost-e2e',
+  id: 'case-lost',
   type: 'lost' as const,
   status: 'open' as const,
   timestamp: lostAt,
   location: { lat: 37.8719, lng: -122.2585, radiusMeters: 350 },
 };
 const foundCase = {
-  id: 'case-found-e2e',
+  id: 'case-found',
   type: 'found' as const,
   status: 'open' as const,
   timestamp: foundAt2hLater,
@@ -65,27 +65,13 @@ const gapMeters = haversineDistanceMeters(
   foundCase.location.lat,
   foundCase.location.lng
 );
-const e2eScores = computeOverallMatchScore({
+const pairScores = computeOverallMatchScore({
   visual: 94,
   semantic: 91,
   time: computeTimeScore(lostCase.timestamp, foundCase.timestamp),
   location: computeLocationScore(gapMeters, lostCase.location.radiusMeters, foundCase.location.radiusMeters),
   plausibility: 95,
 });
-assert.ok(e2eScores.overall >= 70, 'E2E true match must exceed match threshold 70');
+assert.ok(pairScores.overall >= 70, 'A likely match must exceed the match threshold');
 
-const verificationScore = 88;
-const suspicionScore = 10;
-const passedVerification = verificationScore >= 75 && suspicionScore < 40;
-assert.equal(passedVerification, true, 'Owner with valid secret knowledge must pass verification');
-
-const handoff = {
-  pin: '482915',
-  confirmedByOwner: true,
-  confirmedByFinder: true,
-  status: 'completed' as const,
-};
-assert.equal(handoff.confirmedByOwner && handoff.confirmedByFinder, true);
-assert.equal(handoff.status, 'completed');
-
-console.log('All Foundly scoring, haversine, and E2E happy-path tests passed.');
+console.log('Foundly match scoring checks passed.');

@@ -2,31 +2,16 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // --- Hardened Primitives ---
     function isSignedIn() {
       return request.auth != null;
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
+      return isSignedIn() && request.auth.token.get('email_verified', false) == true;
     }
 
     function isOwner(uid) {
@@ -35,435 +20,133 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'balajivarma41@gmail.com' ||
+        request.auth.token.get('admin', false) == true ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    function isBoundedString(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    function idIsValid(id) {
+      return id is string && id.matches('^[A-Za-z0-9_-]{1,128}$');
     }
 
-    function isSmallStringList(val, maxItems) {
-      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    function boundedString(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
     }
 
-    // --- Validation Blueprints ---
-    function isValidPublicUser(data, userId) {
+    function isPublished(data) {
+      return data.publicationVersion == 2 && data.visibility == 'public';
+    }
+
+    function validProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'language', 'karma', 'badges', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'language', 'karma', 'badges', 'itemsReturned', 'createdAt']) &&
-        data.uid == userId &&
-        isValidId(data.uid) &&
-        isBoundedString(data.displayName, 1, 80) &&
-        (!('photoURL' in data) || isBoundedString(data.photoURL, 0, 500)) &&
-        data.language in ['en', 'hi', 'te'] &&
-        data.karma is number && data.karma >= 0 && data.karma <= 100000 &&
-        isSmallStringList(data.badges, 12) &&
-        (!('itemsReturned' in data) || (data.itemsReturned is number && data.itemsReturned >= 0)) &&
+        data.uid == userId && boundedString(data.displayName, 1, 80) &&
+        (!('photoURL' in data) || boundedString(data.photoURL, 0, 500)) &&
+        data.language in ['en', 'hi', 'te'] && data.karma is int && data.karma >= 0 && data.karma <= 100000 &&
+        data.badges is list && data.badges.size() <= 12 &&
+        (!('itemsReturned' in data) || (data.itemsReturned is int && data.itemsReturned >= 0)) &&
         data.createdAt is timestamp;
     }
 
-    function isValidPrivateUser(data, userId) {
+    function validPrivateProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'trustScore', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'email', 'fcmTokens', 'trustScore', 'updatedAt']) &&
-        data.uid == userId &&
-        isValidId(data.uid) &&
-        isBoundedString(data.email, 3, 160) &&
-        (!('fcmTokens' in data) || isSmallStringList(data.fcmTokens, 10)) &&
-        data.trustScore is number && data.trustScore >= 0 && data.trustScore <= 100 &&
-        data.updatedAt is timestamp;
+        data.uid == userId && boundedString(data.email, 3, 160) &&
+        (!('fcmTokens' in data) || (data.fcmTokens is list && data.fcmTokens.size() <= 10)) &&
+        data.trustScore is int && data.trustScore >= 0 && data.trustScore <= 100 &&
+        data.updatedAt == request.time;
     }
 
-    function isValidCase(data) {
-      return data.keys().hasAll([
-          'caseNumber', 'type', 'ownerUid', 'visibility', 'status',
-          'title', 'description', 'category', 'sensitiveFlag', 'location',
-          'language', 'timestamp', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'caseNumber', 'type', 'ownerUid', 'visibility', 'status',
-          'title', 'description', 'translatedDescriptionEN', 'category',
-          'subcategory', 'colors', 'brand', 'material', 'imageUrls',
-          'blurredImageUrls', 'sensitiveFlag', 'publicAttributes',
-          'location', 'holdingLocation', 'language', 'timestamp',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isBoundedString(data.caseNumber, 3, 32) &&
-        data.type in ['lost', 'found'] &&
-        isValidId(data.ownerUid) &&
-        data.visibility in ['public', 'private'] &&
-        data.status in ['open', 'matched', 'verifying', 'handoff', 'closed', 'expired'] &&
-        isBoundedString(data.title, 2, 140) &&
-        isBoundedString(data.description, 4, 2000) &&
-        (!('translatedDescriptionEN' in data) || isBoundedString(data.translatedDescriptionEN, 0, 2000)) &&
-        isBoundedString(data.category, 2, 60) &&
-        (!('subcategory' in data) || isBoundedString(data.subcategory, 0, 60)) &&
-        (!('colors' in data) || isSmallStringList(data.colors, 6)) &&
-        (!('brand' in data) || isBoundedString(data.brand, 0, 80)) &&
-        (!('material' in data) || isBoundedString(data.material, 0, 80)) &&
-        (!('imageUrls' in data) || isSmallStringList(data.imageUrls, 4)) &&
-        (!('blurredImageUrls' in data) || isSmallStringList(data.blurredImageUrls, 4)) &&
-        data.sensitiveFlag is bool &&
-        (!('publicAttributes' in data) || data.publicAttributes is map) &&
-        data.location is map &&
-        data.location.keys().hasAll(['lat', 'lng', 'address', 'radiusMeters']) &&
-        data.location.lat is number && data.location.lng is number &&
-        isBoundedString(data.location.address, 2, 240) &&
-        data.location.radiusMeters is number && data.location.radiusMeters >= 50 && data.location.radiusMeters <= 50000 &&
-        (!('holdingLocation' in data) || isBoundedString(data.holdingLocation, 0, 120)) &&
-        data.language in ['en', 'hi', 'te'] &&
-        isBoundedString(data.timestamp, 8, 40) &&
-        data.createdAt is timestamp &&
-        (!('updatedAt' in data) || data.updatedAt is timestamp);
-    }
-
-    function isValidMatch(data) {
-      return data.keys().hasAll([
-          'lostCaseId', 'foundCaseId', 'lostOwnerUid', 'foundOwnerUid',
-          'scores', 'explanation', 'status', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'lostCaseId', 'foundCaseId', 'lostOwnerUid', 'foundOwnerUid',
-          'scores', 'explanation', 'plausibilityNote', 'status', 'createdAt'
-        ]) &&
-        isValidId(data.lostCaseId) &&
-        isValidId(data.foundCaseId) &&
-        isValidId(data.lostOwnerUid) &&
-        isValidId(data.foundOwnerUid) &&
-        data.scores is map &&
-        isBoundedString(data.explanation, 4, 2000) &&
-        (!('plausibilityNote' in data) || isBoundedString(data.plausibilityNote, 0, 600)) &&
-        data.status in ['suggested', 'verifying', 'verified', 'rejected', 'completed'] &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidAgentStep(data) {
-      return data.keys().hasAll(['caseOwnerUid', 'stepType', 'title', 'detail', 'confidence', 'createdAt']) &&
-        data.keys().hasOnly(['caseOwnerUid', 'stepType', 'title', 'detail', 'confidence', 'evidence', 'createdAt']) &&
-        isValidId(data.caseOwnerUid) &&
-        data.stepType in ['intake', 'investigate', 'match', 'interrogate', 'notify', 'handoff', 'close', 'stakeout', 'privacy'] &&
-        isBoundedString(data.title, 2, 160) &&
-        isBoundedString(data.detail, 2, 2000) &&
-        data.confidence is number && data.confidence >= 0 && data.confidence <= 100 &&
-        (!('evidence' in data) || isSmallStringList(data.evidence, 8)) &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidHandoff(data) {
-      return data.keys().hasAll([
-          'matchId', 'ownerUid', 'finderUid', 'meetupSuggestion',
-          'qrToken', 'pin', 'confirmedByOwner', 'confirmedByFinder',
-          'status', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'matchId', 'ownerUid', 'finderUid', 'meetupSuggestion',
-          'collectionPointId', 'qrToken', 'pin', 'confirmedByOwner',
-          'confirmedByFinder', 'status', 'createdAt', 'completedAt'
-        ]) &&
-        isValidId(data.matchId) &&
-        isValidId(data.ownerUid) &&
-        isValidId(data.finderUid) &&
-        isBoundedString(data.meetupSuggestion, 2, 500) &&
-        (!('collectionPointId' in data) || isBoundedString(data.collectionPointId, 0, 128)) &&
-        isBoundedString(data.qrToken, 8, 128) &&
-        isBoundedString(data.pin, 6, 12) &&
-        data.confirmedByOwner is bool &&
-        data.confirmedByFinder is bool &&
-        data.status in ['active', 'completed', 'cancelled'] &&
-        data.createdAt is timestamp &&
-        (!('completedAt' in data) || data.completedAt is timestamp);
-    }
-
-    function isValidCollectionPoint(data) {
+    function validCollectionPoint(data) {
       return data.keys().hasAll(['name', 'type', 'lat', 'lng', 'address', 'hours', 'contact']) &&
         data.keys().hasOnly(['name', 'type', 'lat', 'lng', 'address', 'hours', 'contact']) &&
-        isBoundedString(data.name, 2, 120) &&
+        boundedString(data.name, 2, 120) &&
         data.type in ['security_desk', 'police_station', 'campus_hub', 'partner_shop'] &&
-        data.lat is number && data.lng is number &&
-        isBoundedString(data.address, 2, 240) &&
-        isBoundedString(data.hours, 2, 120) &&
-        isBoundedString(data.contact, 2, 120);
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        boundedString(data.address, 2, 240) && boundedString(data.hours, 2, 120) &&
+        boundedString(data.contact, 2, 120);
     }
 
-    function isValidNotification(data) {
-      return data.keys().hasAll(['uid', 'title', 'body', 'read', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'title', 'body', 'caseId', 'matchId', 'read', 'createdAt']) &&
-        isValidId(data.uid) &&
-        isBoundedString(data.title, 2, 140) &&
-        isBoundedString(data.body, 2, 500) &&
-        (!('caseId' in data) || isBoundedString(data.caseId, 0, 128)) &&
-        (!('matchId' in data) || isBoundedString(data.matchId, 0, 128)) &&
-        data.read is bool &&
-        data.createdAt is timestamp;
-    }
-
-    // --- Collection Rules ---
-
-    // Admins registry (read-only for self check, managed via Admin SDK / console)
+    // Role grants and private workflow collections are written by trusted services.
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && isOwner(adminUid);
-      allow list, create, update, delete: if false;
+      allow get: if isOwner(adminUid);
     }
 
-    // Public User Profiles (Karma Leaderboard — NO PII)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.karma >= 0;
-      allow create: if isVerifiedUser() &&
-        isValidId(userId) &&
-        isOwner(userId) &&
-        isValidPublicUser(incoming(), userId) &&
-        incoming().karma == 0 &&
-        incoming().badges.size() == 0 &&
-        incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() &&
-        isValidId(userId) &&
-        isValidPublicUser(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'language']))
-        );
+      allow get: if idIsValid(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isOwner(userId) && validProfile(request.resource.data, userId) &&
+        request.resource.data.karma == 0 && request.resource.data.badges.size() == 0 &&
+        request.resource.data.get('itemsReturned', 0) == 0 && request.resource.data.createdAt == request.time;
+      allow update: if isVerifiedUser() && validProfile(request.resource.data, userId) &&
+        request.resource.data.createdAt == resource.data.createdAt && (isAdmin() ||
+          (isOwner(userId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'language'])));
       allow delete: if isAdmin();
 
-      // PII-Isolated Private Subcollection
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
-        allow list: if false;
-        allow create: if isVerifiedUser() &&
-          isValidId(userId) &&
-          docId == 'profile' &&
-          isOwner(userId) &&
-          isValidPrivateUser(incoming(), userId) &&
-          incoming().trustScore == 100 &&
-          incoming().updatedAt == request.time;
-        allow update: if isVerifiedUser() &&
-          isValidId(userId) &&
-          docId == 'profile' &&
-          isValidPrivateUser(incoming(), userId) &&
-          incoming().uid == existing().uid &&
-          incoming().updatedAt == request.time && (
-            isAdmin() ||
-            (isOwner(userId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['fcmTokens', 'updatedAt']))
-          );
-        allow delete: if isAdmin();
+        allow get: if docId == 'profile' && (isOwner(userId) || isAdmin());
+        allow create: if docId == 'profile' && isVerifiedUser() && isOwner(userId) &&
+          validPrivateProfile(request.resource.data, userId) &&
+          request.resource.data.email == request.auth.token.email &&
+          request.resource.data.trustScore == 100;
+        allow update: if docId == 'profile' && isVerifiedUser() &&
+          validPrivateProfile(request.resource.data, userId) && (isAdmin() ||
+            (isOwner(userId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmTokens', 'updatedAt'])));
+        allow delete: if docId == 'profile' && isAdmin();
       }
     }
 
-    // Cases (Public-safe listings; secret attributes locked in /private/vault)
     match /cases/{caseId} {
-      allow get: if isValidId(caseId) && (
-        existing().visibility == 'public' ||
-        isOwner(existing().ownerUid) ||
-        isAdmin()
-      );
-      allow list: if resource.data.visibility == 'public' ||
-        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
-        isAdmin();
-      allow create: if isVerifiedUser() &&
-        isValidId(caseId) &&
-        isValidCase(incoming()) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().status == 'open' &&
-        incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() &&
-        isValidId(caseId) &&
-        isValidCase(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          (
-            isOwner(existing().ownerUid) &&
-            !(existing().status in ['closed', 'expired']) &&
-            !(existing().status == 'open' && incoming().status == 'closed') && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'holdingLocation', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-            ) &&
-            incoming().updatedAt == request.time
-          )
-        );
-      allow delete: if isValidId(caseId) && (isAdmin() || (isVerifiedUser() && isOwner(existing().ownerUid) && existing().status == 'open'));
-
-      // SECRET-DETAIL VAULT — Strictly Server/Cloud-Function Only
-      match /private/{docId} {
-        allow read, write: if false;
-      }
+      // Owner reads precede the version check so owners retain access to legacy reports.
+      allow get: if idIsValid(caseId) &&
+        (isOwner(resource.data.ownerUid) || isAdmin() || isPublished(resource.data));
+      allow list: if isOwner(resource.data.ownerUid) ||
+        (isPublished(resource.data) && request.query.limit != null && request.query.limit <= 60);
     }
 
-    // Matches (Participant-scoped)
     match /matches/{matchId} {
-      allow get: if isValidId(matchId) && isSignedIn() && (
-        existing().lostOwnerUid == request.auth.uid ||
-        existing().foundOwnerUid == request.auth.uid ||
-        isAdmin()
+      allow get, list: if resource.data.publicationVersion == 2 && (
+        isOwner(resource.data.lostOwnerUid) || isOwner(resource.data.foundOwnerUid) || isAdmin()
       );
-      allow list: if isSignedIn() && (
-        resource.data.lostOwnerUid == request.auth.uid ||
-        resource.data.foundOwnerUid == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isVerifiedUser() &&
-        isValidId(matchId) &&
-        isValidMatch(incoming()) &&
-        incoming().status == 'suggested' &&
-        (incoming().lostOwnerUid == request.auth.uid || incoming().foundOwnerUid == request.auth.uid || isAdmin()) &&
-        incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() &&
-        isValidId(matchId) &&
-        isValidMatch(incoming()) &&
-        incoming().lostCaseId == existing().lostCaseId &&
-        incoming().foundCaseId == existing().foundCaseId &&
-        incoming().lostOwnerUid == existing().lostOwnerUid &&
-        incoming().foundOwnerUid == existing().foundOwnerUid &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          (
-            (existing().lostOwnerUid == request.auth.uid || existing().foundOwnerUid == request.auth.uid) &&
-            !(existing().status in ['completed', 'rejected']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
-            (
-              (existing().status == 'suggested' && incoming().status in ['verifying', 'rejected']) ||
-              (existing().status == 'verifying' && incoming().status in ['rejected'])
-            )
-          )
-        );
-      allow delete: if isAdmin();
     }
 
-    // Verifications (Claimant-scoped, answer keys live strictly on server)
-    match /verifications/{verificationId} {
-      allow get: if isValidId(verificationId) && isSignedIn() && (
-        existing().claimantUid == request.auth.uid || isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        resource.data.claimantUid == request.auth.uid || isAdmin()
-      );
-      allow create, update, delete: if isAdmin();
-    }
-
-    // Detective's Notebook Agent Logs
-    match /agentLogs/{caseId}/steps/{stepId} {
-      allow get: if isValidId(caseId) && isValidId(stepId) && (
-        (isSignedIn() && existing().caseOwnerUid == request.auth.uid) ||
-        get(/databases/$(database)/documents/cases/$(caseId)).data.visibility == 'public' ||
-        isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        resource.data.caseOwnerUid == request.auth.uid ||
-        get(/databases/$(database)/documents/cases/$(caseId)).data.visibility == 'public' ||
-        isAdmin()
-      );
-      allow create: if isVerifiedUser() &&
-        isValidId(caseId) &&
-        isValidId(stepId) &&
-        isValidAgentStep(incoming()) &&
-        incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/cases/$(caseId)) &&
-        (get(/databases/$(database)/documents/cases/$(caseId)).data.ownerUid == request.auth.uid || isAdmin()) &&
-        incoming().caseOwnerUid == get(/databases/$(database)/documents/cases/$(caseId)).data.ownerUid;
-      allow update, delete: if isAdmin();
-    }
-
-    // Handoffs (Participant-scoped with terminal state lock)
     match /handoffs/{handoffId} {
-      allow get: if isValidId(handoffId) && isSignedIn() && (
-        existing().ownerUid == request.auth.uid ||
-        existing().finderUid == request.auth.uid ||
-        isAdmin()
+      allow get, list: if resource.data.publicationVersion == 2 && (
+        isOwner(resource.data.ownerUid) || isOwner(resource.data.finderUid) || isAdmin()
       );
-      allow list: if isSignedIn() && (
-        resource.data.ownerUid == request.auth.uid ||
-        resource.data.finderUid == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isVerifiedUser() &&
-        isValidId(handoffId) &&
-        isValidHandoff(incoming()) &&
-        (incoming().ownerUid == request.auth.uid || incoming().finderUid == request.auth.uid || isAdmin()) &&
-        incoming().confirmedByOwner == false &&
-        incoming().confirmedByFinder == false &&
-        incoming().status == 'active' &&
-        incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() &&
-        isValidId(handoffId) &&
-        isValidHandoff(incoming()) &&
-        incoming().matchId == existing().matchId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().finderUid == existing().finderUid &&
-        incoming().qrToken == existing().qrToken &&
-        incoming().pin == existing().pin &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          (
-            existing().status == 'active' &&
-            existing().ownerUid == request.auth.uid &&
-            existing().confirmedByOwner == false &&
-            incoming().confirmedByOwner == true &&
-            incoming().confirmedByFinder == existing().confirmedByFinder &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['confirmedByOwner', 'status', 'completedAt']) &&
-            (
-              (existing().confirmedByFinder == true && incoming().status == 'completed' && incoming().completedAt == request.time) ||
-              (existing().confirmedByFinder == false && incoming().status == 'active' && !('completedAt' in incoming()))
-            )
-          ) ||
-          (
-            existing().status == 'active' &&
-            existing().finderUid == request.auth.uid &&
-            existing().confirmedByFinder == false &&
-            incoming().confirmedByFinder == true &&
-            incoming().confirmedByOwner == existing().confirmedByOwner &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['confirmedByFinder', 'status', 'completedAt']) &&
-            (
-              (existing().confirmedByOwner == true && incoming().status == 'completed' && incoming().completedAt == request.time) ||
-              (existing().confirmedByOwner == false && incoming().status == 'active' && !('completedAt' in incoming()))
-            )
-          )
-        );
-      allow delete: if isAdmin();
     }
 
-    // Collection Points (Public read, Admin write)
+    match /notifications/{notificationId} {
+      allow get, list: if resource.data.publicationVersion == 2 && isOwner(resource.data.uid);
+      allow update: if isVerifiedUser() && resource.data.publicationVersion == 2 &&
+        isOwner(resource.data.uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+        request.resource.data.read == true;
+    }
+
+    match /agentLogs/{caseId}/steps/{stepId} {
+      function parentReport() {
+        return get(/databases/$(database)/documents/cases/$(caseId)).data;
+      }
+
+      allow get, list: if resource.data.publicationVersion == 2 &&
+        (isOwner(parentReport().ownerUid) || isPublished(parentReport()) || isAdmin());
+    }
+
     match /collectionPoints/{pointId} {
-      allow get: if isValidId(pointId);
-      allow list: if resource.data.lat is number;
-      allow create, update: if isAdmin() && isValidId(pointId) && isValidCollectionPoint(incoming());
-      allow delete: if isAdmin() && isValidId(pointId);
+      allow get, list: if true;
+      allow create, update: if isAdmin() && idIsValid(pointId) && validCollectionPoint(request.resource.data);
+      allow delete: if isAdmin() && idIsValid(pointId);
     }
 
-    // Notifications (Strictly recipient-scoped)
-    match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
-        isValidId(notifId) &&
-        isValidNotification(incoming()) &&
-        (incoming().uid == request.auth.uid || isAdmin()) &&
-        incoming().read == false &&
-        incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() &&
-        isValidId(notifId) &&
-        isValidNotification(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
-        );
-      allow delete: if isValidId(notifId) && (isOwner(existing().uid) || isAdmin());
-    }
-
-    // Audit Logs (Admin-only)
     match /auditLogs/{logId} {
       allow get, list: if isAdmin();
-      allow create, update, delete: if isAdmin();
     }
 
-    // Global Impact Stats (Public read, Admin write)
     match /stats/{statId} {
-      allow get: if isValidId(statId);
-      allow list: if false;
-      allow create, update, delete: if isAdmin();
+      allow get: if idIsValid(statId);
+      allow create, update, delete: if isAdmin() && idIsValid(statId);
     }
   }
 }

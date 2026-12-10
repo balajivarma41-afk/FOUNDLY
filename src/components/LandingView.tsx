@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { motion } from 'motion/react';
+import React from 'react';
 import {
   ArrowRight,
   Clock,
@@ -13,7 +12,7 @@ import {
   MapPin,
 } from 'lucide-react';
 import type { CaseFile, CaseMatch, LanguageCode } from '../types/foundly.ts';
-import { GENERATED_ASSETS } from '../data/seedData.ts';
+import { GENERATED_ASSETS } from '../data/assetPaths.ts';
 import { t } from '../i18n/translations.ts';
 import { ItemVisual } from './ItemVisual.tsx';
 
@@ -40,8 +39,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onNavigate,
   onOpenPrivacy,
 }) => {
-  const [pointer, setPointer] = useState({ x: 50, y: 45 });
-
   const recoveredCount = cases.filter((c) => c.status === 'closed').length;
   const recoveryRate =
     cases.length > 0 ? Math.round((recoveredCount / cases.length) * 100) : 0;
@@ -64,45 +61,38 @@ export const LandingView: React.FC<LandingViewProps> = ({
   const steps = [
     {
       num: '01',
-      title: 'Intake & Secret-Detail Vault',
-      desc: 'Upload a photo or speak in English, Hindi, or Telugu. Gemini separates public traits from private hidden marks stored strictly on the server.',
+      title: 'Private reports',
+      desc: 'File a report in English, Hindi, or Telugu. Photos and exact locations stay private.',
       icon: Lock,
     },
     {
       num: '02',
-      title: 'Stakeout & Multi-Signal Match',
-      desc: 'Every lost report becomes an autonomous watch. Foundly scores visual, semantic, time, distance, and deep travel plausibility signals.',
+      title: 'Automatic matching',
+      desc: 'Foundly checks incoming reports for similar item traits, timing, and location. Nearby matches appear in your case board.',
       icon: Radar,
     },
     {
       num: '03',
-      title: 'Dynamic Trap Interrogation',
-      desc: 'Claimants answer custom questions generated from the Secret Vault, including plausible decoy traps graded semantically by Gemini.',
+      title: 'Ownership check',
+      desc: 'To claim an item, describe a private detail recorded by the finder.',
       icon: ShieldCheck,
     },
     {
       num: '04',
-      title: 'Safe Handoff & Karma',
-      desc: 'Verified owners receive a one-time QR code, 6-digit PIN, safe Collection Point guidance, and AI-mediated chat to close the case.',
+      title: 'Safe handoff',
+      desc: 'Meet at a staffed collection point and use the one-time PIN or QR code. Both people confirm the handoff.',
       icon: CheckCircle2,
     },
   ];
 
   return (
-    <div
-      className="relative"
-      onMouseMove={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const x = ((e.clientX - rect.left) / rect.width) * 100;
-        const y = ((e.clientY - rect.top) / rect.height) * 100;
-        setPointer({ x, y });
-      }}
-    >
+    <div className="relative">
       {/* Subtle magnifying-glass ambient spotlight in dark mode */}
       <div
-        className="pointer-events-none fixed inset-0 z-0 opacity-0 dark:opacity-100 transition-opacity duration-300"
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 hidden dark:block"
         style={{
-          background: `radial-gradient(520px circle at ${pointer.x}% ${pointer.y}%, rgba(255, 176, 32, 0.065), transparent 60%)`,
+          background: 'radial-gradient(520px circle at 50% 45%, rgba(255, 176, 32, 0.065), transparent 60%)',
         }}
       />
 
@@ -111,16 +101,17 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-between py-2">
             <div>
-              <p className="text-xs font-medium tracking-wide text-amber-600 dark:text-amber-400">
-                Autonomous Gemini Investigation · Secret-Detail Vault · Safe Handoff
+              <p className="text-xs font-medium tracking-wide text-amber-800 dark:text-amber-400">
+                Private reports · Automatic matching · Safe handoff
               </p>
               <h1
+                lang={lang}
                 className="mt-4 font-display font-bold tracking-tight text-slate-900 dark:text-slate-50 leading-[1.08]"
                 style={{ fontSize: 'clamp(2.25rem, 4vw, 3.6rem)' }}
               >
                 {t(lang, 'tagline')}
               </h1>
-              <p className="mt-5 text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+              <p lang={lang} className="mt-5 text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
                 {t(lang, 'heroSub')}
               </p>
 
@@ -132,14 +123,14 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Search className="w-4 h-4" />
-                  {t(lang, 'ctaLost')}
+                  <span lang={lang}>{t(lang, 'ctaLost')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onStartReport('found')}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131B31] px-5 py-3 text-sm font-semibold text-slate-900 dark:text-slate-100 hover:border-amber-500/60 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {t(lang, 'ctaFound')}
+                  <span lang={lang}>{t(lang, 'ctaFound')}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -149,6 +140,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 <button
                   type="button"
                   onClick={onStartJudgeMode}
+                  aria-haspopup="dialog"
                   className="inline-flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Play className="w-4 h-4 fill-current" />
@@ -175,26 +167,17 @@ export const LandingView: React.FC<LandingViewProps> = ({
               src={GENERATED_ASSETS.hero}
               alt="Detective Foundly investigation desk with magnifying lens scanning everyday lost items"
               referrerPolicy="no-referrer"
+              fetchPriority="high"
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#0B1020]/90 via-[#0B1020]/25 to-transparent" />
 
-            {/* Animated Magnifying Glass Sweep */}
-            <motion.div
+            <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/4 left-1/4 w-28 h-28 rounded-full border-2 border-amber-400/80 shadow-[0_0_40px_rgba(255,176,32,0.35)] flex items-center justify-center bg-amber-400/5 backdrop-blur-[1px]"
-              animate={{
-                x: [0, 145, 70, -25, 0],
-                y: [0, 35, 110, 55, 0],
-              }}
-              transition={{
-                duration: 12,
-                repeat: Infinity,
-                ease: 'easeInOut',
-              }}
+              className="pointer-events-none absolute top-1/4 left-1/4 w-28 h-28 rounded-full border-2 border-amber-400/80 shadow-[0_0_40px_rgba(255,176,32,0.35)] flex items-center justify-center bg-amber-400/5"
             >
               <div className="w-16 h-16 rounded-full border border-dashed border-amber-300/60" />
-            </motion.div>
+            </div>
 
             {/* Caption Bar with Live Spotlight or Onboarding CTA */}
             <div className="absolute inset-x-0 bottom-0 p-5 flex items-end justify-between gap-4">
@@ -251,7 +234,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <p className="mt-1 font-display text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
               {recoveredCount}
             </p>
-            <p className="mt-0.5 text-xs text-emerald-600 dark:text-emerald-400">
+            <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-400">
               {cases.length > 0 ? `${recoveryRate}% live recovery rate` : 'Verified dual-confirmation closures'}
             </p>
           </div>
@@ -269,7 +252,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <p className="mt-1 font-display text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
               {activeStakeouts}
             </p>
-            <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">
+            <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-400">
               Auto-scanning every new report
             </p>
           </div>
@@ -298,26 +281,23 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('cases')}
-              className="text-sm font-semibold text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="text-sm font-semibold text-amber-800 dark:text-amber-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               Open My Cases <ArrowRight className="w-4 h-4" />
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-            {steps.map((step, idx) => {
+            {steps.map((step) => {
               const Icon = step.icon;
               return (
-                <motion.div
+                <div
                   key={step.num}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: idx * 0.06, duration: 0.28 }}
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192F] p-5 flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-semibold text-amber-600 dark:text-amber-400">
+                      <span className="font-mono text-xs font-semibold text-amber-800 dark:text-amber-400">
                         {step.num}.
                       </span>
                       <Icon className="w-4 h-4 text-slate-400 dark:text-slate-500" />
@@ -329,7 +309,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                       {step.desc}
                     </p>
                   </div>
-                </motion.div>
+                </div>
               );
             })}
           </div>
@@ -349,7 +329,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('browse')}
-              className="text-sm font-semibold text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="text-sm font-semibold text-amber-800 dark:text-amber-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               Browse all {cases.length} cases <ArrowRight className="w-4 h-4" />
             </button>
@@ -369,14 +349,14 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   onClick={() => onStartReport('lost')}
                   className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
                 >
-                  {t(lang, 'ctaLost')}
+                  <span lang={lang}>{t(lang, 'ctaLost')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onStartReport('found')}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-500 cursor-pointer"
                 >
-                  {t(lang, 'ctaFound')}
+                  <span lang={lang}>{t(lang, 'ctaFound')}</span>
                 </button>
               </div>
             </div>
@@ -403,7 +383,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                           {caseMatch && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              <span className="text-amber-800 dark:text-amber-400 font-semibold">
                                 {caseMatch.scores.overall}% Match
                               </span>
                             </>
@@ -438,12 +418,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <footer className="pt-8 border-t border-slate-200 dark:border-slate-800/80 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex items-start gap-2.5 max-w-2xl">
             <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-            <p>{t(lang, 'aiTransparency')}</p>
+            <p lang={lang}>{t(lang, 'aiTransparency')}</p>
           </div>
           <div className="flex items-center gap-5 shrink-0">
             <button
               type="button"
               onClick={onOpenPrivacy}
+              aria-haspopup="dialog"
               className="hover:text-slate-900 dark:hover:text-white underline-offset-4 hover:underline cursor-pointer"
             >
               Privacy &amp; Ethics Policy

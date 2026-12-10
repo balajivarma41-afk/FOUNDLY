@@ -38,7 +38,7 @@ export const ItemVisual: React.FC<ItemVisualProps> = ({
   item,
   className = 'h-48 w-full',
 }) => {
-  const [imgError, setImgError] = useState(false);
+  const [brokenUrl, setBrokenUrl] = useState<string>();
   const Icon = getCategoryIcon(item.category);
   const primaryImg = item.imageUrls?.[0];
 
@@ -63,14 +63,16 @@ export const ItemVisual: React.FC<ItemVisualProps> = ({
     );
   }
 
-  if (primaryImg && !imgError) {
+  if (primaryImg && brokenUrl !== primaryImg) {
     return (
       <div className={`relative overflow-hidden bg-slate-900 ${className}`}>
         <img
           src={primaryImg}
           alt={item.title}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setImgError(true)}
+          onError={() => setBrokenUrl(primaryImg)}
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
         <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-none" />
